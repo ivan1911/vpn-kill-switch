@@ -64,6 +64,17 @@ for (snapshot, expected) in menuCases {
     precondition(GuardStatus(snapshot: snapshot).state.menuAction == expected)
 }
 precondition(KillSwitchAction.install.rawValue == "Install Kill Switch" && KillSwitchAction.remove.rawValue == "Remove Kill Switch")
+precondition(VPNInstallReadiness(vpnStatus: nil) == .proceed)
+precondition(VPNInstallReadiness(vpnStatus: .connected) == .proceed)
+precondition(VPNInstallReadiness(vpnStatus: .connecting) == .connecting)
+precondition(VPNInstallReadiness(vpnStatus: .disconnected) == .disconnected)
+precondition(VPNInstallReadiness(vpnStatus: .invalid) == .disconnected)
+precondition(VPNInstallReadiness(vpnStatus: .disconnecting) == .disconnected)
+precondition(VPNInstallReadiness.proceed.alertTitle(clientName: "Happ Plus") == nil && VPNInstallReadiness.proceed.logReason == nil)
+precondition(VPNInstallReadiness.disconnected.alertTitle(clientName: "Happ Plus") == "Connect Happ Plus first")
+precondition(VPNInstallReadiness.disconnected.alertText(clientName: "Happ Plus")!.contains("Happ Plus"))
+precondition(VPNInstallReadiness.connecting.alertTitle(clientName: "Shadowrocket")!.contains("Shadowrocket"))
+precondition(VPNInstallReadiness.connecting.logReason == "vpn-connecting" && VPNInstallReadiness.disconnected.logReason == "vpn-not-connected")
 print("Status and menu action cases passed")
 if CommandLine.arguments.count > 1 {
     let url = URL(fileURLWithPath: CommandLine.arguments[1])

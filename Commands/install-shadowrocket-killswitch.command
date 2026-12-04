@@ -837,7 +837,8 @@ profile_scutil() {
     /usr/sbin/scutil --nc "$@"
 }
 
-vpn_profile() {
+# Print the profile's service id, "none" or "multiple". Fail when the list cannot be read.
+vpn_profile_lookup() {
     bundle=$(client_bundle "$1") || return 1
     if ! profiles=$(profile_scutil list); then
         guard_debug vpn.list failed
@@ -852,9 +853,15 @@ vpn_profile() {
         END { if (count==0) print "none"; else if (count>1) print "multiple"; else print service }
     ') || { guard_debug vpn.list parse-failed; return 1; }
     case "$matches" in
-        none|multiple) guard_debug vpn.profiles "$matches"; return 1 ;;
+        none|multiple) guard_debug vpn.profiles "$matches" ;;
+        *) guard_debug vpn.profiles one ;;
     esac
-    guard_debug vpn.profiles one
+    printf '%s\n' "$matches"
+}
+
+vpn_profile() {
+    matches=$(vpn_profile_lookup "$1") || return 1
+    case "$matches" in none|multiple) return 1 ;; esac
     printf '%s\n' "$matches"
 }
 
@@ -891,6 +898,30 @@ vpn_interface() {
                 guard_debug vpn.interface not-present
             fi
             ;;
+    esac
+}
+
+# Print the tunnel interface of the client's VPN, or "blocked KEY" naming why it is
+# unavailable. KEY is stable: vpn-disconnected, vpn-connecting, vpn-no-profile,
+# vpn-multiple-profiles, vpn-no-interface, vpn-status-unavailable.
+vpn_tunnel() {
+    if ! service=$(vpn_profile_lookup "$1"); then echo 'blocked vpn-status-unavailable'; return 0; fi
+    case "$service" in
+        none) echo 'blocked vpn-no-profile'; return 0 ;;
+        multiple) echo 'blocked vpn-multiple-profiles'; return 0 ;;
+    esac
+    if ! status=$(profile_scutil status "$service"); then
+        guard_debug vpn.status failed
+        echo 'blocked vpn-status-unavailable'
+        return 0
+    fi
+    tunnel=$(vpn_interface "$status") || tunnel=
+    if [ -n "$tunnel" ]; then printf '%s\n' "$tunnel"; return 0; fi
+    case "${status%%
+*}" in
+        Connected) echo 'blocked vpn-no-interface' ;;
+        Connecting) echo 'blocked vpn-connecting' ;;
+        *) echo 'blocked vpn-disconnected' ;;
     esac
 }
 # Sourced by the packaged guard, checker and uninstaller.
@@ -1119,12 +1150,13 @@ direct_plan() {
         }'
 }
 
+# Prints the allowed tunnel interface, or "blocked KEY" (see vpn_tunnel in profile.sh).
+# Also "blocked settings-invalid" when the saved VPN settings cannot be read.
 selected_interface() {
-    if load_settings "$1" && vpn=$(vpn_status "$applied_client"); then vpn_interface "$vpn"; fi
+    if load_settings "$1"; then vpn_tunnel "$applied_client"; else echo 'blocked settings-invalid'; fi
 }
 if [ "${1:-}" = --check ]; then
-    iface=$(selected_interface "${2:-$file}")
-    echo "${iface:-blocked}"
+    selected_interface "${2:-$file}"
     exit 0
 fi
 # Apply can verify a candidate while keeping the previous file installed.
@@ -1680,13 +1712,56 @@ probe() {
     /usr/bin/curl -q -4 --noproxy '*' --interface "$1" -fsS --max-time 5 \
         --output /dev/null https://www.apple.com/library/test/success.html
 }
+# A client that is still connecting (for example after a server change) gets a bounded wait.
+# The key line is machine-readable for the menu; the sentence above it is for people.
 initial=$(/bin/sh "$stage/guard" --check "$stage/anchor")
-if [ "$initial" = blocked ]; then
-    echo "Connect $(client_name "$applied_client") and run the installer again." >&2
-    exit 1
+waited=0
+while [ "$initial" = 'blocked vpn-connecting' ] && [ "$waited" -lt 15 ]; do
+    guard_debug install.stage vpn-wait
+    sleep 1
+    waited=$((waited + 1))
+    initial=$(/bin/sh "$stage/guard" --check "$stage/anchor")
+done
+case "$initial" in
+    blocked*)
+        reason=${initial#blocked }
+        name=$(client_name "$applied_client")
+        case "$reason" in
+            vpn-connecting) echo "$name is still connecting. Wait until it is connected, then run the installer again." >&2 ;;
+            vpn-no-profile) echo "macOS has no VPN profile for $name. Add its VPN configuration in $name, then run the installer again." >&2 ;;
+            vpn-multiple-profiles) echo "macOS has more than one VPN profile for $name. Remove the extra profiles, then run the installer again." >&2 ;;
+            vpn-no-interface) echo "$name reports Connected but its tunnel interface is missing or ambiguous. Reconnect $name and run the installer again." >&2 ;;
+            vpn-status-unavailable) echo "macOS VPN status could not be read. Check that you are signed in at the console, then run the installer again." >&2 ;;
+            settings-invalid) echo 'The saved VPN settings are invalid. Set a valid VPN server in Settings first.' >&2 ;;
+            *) reason=vpn-disconnected; echo "Connect $name and run the installer again." >&2 ;;
+        esac
+        echo "install-problem=$reason" >&2
+        exit 1
+        ;;
+esac
+guard_debug install.stage https-precheck
+probe "$initial" || { echo 'VPN HTTPS check failed before installation. Rules were not activated.' >&2; exit 1; }
+# The client must be talking to the VPN server saved in Settings, not just to some server.
+# A socket to <address>.<port> in any state but LISTEN proves it. Exact field equality keeps
+# 1.2.3.4.443 apart from 1.2.3.44.443 and 1.2.3.4.4430. UDP clients often use unconnected sockets, so UDP is skipped.
+server_socket() {
+    /usr/sbin/netstat -an -p tcp | awk -v peer="$address.$port" '$1 ~ /^tcp/ && $5 == peer && $6 != "LISTEN" { found = 1 } END { exit !found }'
+}
+if [ "$transport" = udp ]; then
+    guard_debug install.stage server-check-skipped-udp
 else
-    guard_debug install.stage https-precheck
-    probe "$initial" || { echo 'VPN HTTPS check failed before installation. Rules were not activated.' >&2; exit 1; }
+    guard_debug install.stage server-check
+    if ! server_socket; then
+        # One bounded retry: a fresh probe reopens a connection that just closed while idle.
+        guard_debug install.stage server-check-retry
+        sleep 1
+        probe "$initial" || true
+        if ! server_socket; then
+            echo "$(client_name "$applied_client") has no connection to the saved VPN server $address:$port/$transport. Check the VPN server in Settings or in $(client_name "$applied_client"), then run the installer again. Rules were not activated." >&2
+            echo 'install-problem=vpn-server-unused' >&2
+            exit 1
+        fi
+    fi
 fi
 # Back up every file we replace, including a peer saved before first install.
 mkdir "$stage/old"
@@ -1776,15 +1851,18 @@ pfctl -f "$conf"
 "$base/guard" --install-tick
 launchctl enable "system/$label"
 launchctl bootstrap system "$plist"
-if [ "$initial" != blocked ]; then
-    guard_debug install.stage https-verify
-    verified=no
-    for delay in 1 3 5; do
-        sleep "$delay"
-        live=$("$base/guard" --check) || live=blocked
-        if [ "$live" != blocked ] && probe "$live"; then verified=yes; break; fi
-    done
-    [ "$verified" = yes ] || exit 1
-fi
+guard_debug install.stage https-verify
+verified=no
+for delay in 1 3 5; do
+    sleep "$delay"
+    # The service skips its ticks while this transaction holds the lock, so reconcile the tunnel
+    # rule here, as right after activation. A failed tick must not abort the loop through set -e:
+    # the client may still be settling. A lasting failure leaves a stale or missing rule, so the
+    # check or probe below fails and the exit trap rolls the installation back.
+    "$base/guard" --install-tick || echo 'The guard could not refresh the tunnel rule; checking again.' >&2
+    live=$("$base/guard" --check) || live=blocked
+    case "$live" in blocked*) ;; *) if probe "$live"; then verified=yes; break; fi ;; esac
+done
+[ "$verified" = yes ] || exit 1
 guard_debug install.stage complete
 echo 'Protection enabled. To remove it, run sudo /Library/PrivilegedHelperTools/local.shadowrocket-killswitch/remove'

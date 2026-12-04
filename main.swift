@@ -642,6 +642,16 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.runModal()
     }
 
+    private func askToRetry(_ text: String, title: String) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Close")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     private func configureMainMenu() {
         let bar = NSMenu()
         let appItem = bar.addItem(withTitle: "VPN Kill Switch", action: nil, keyEquivalent: "")
@@ -761,10 +771,27 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DebugLog.write("firewall.skipped action=install reason=client-installation-unverified")
             return
         }
-        let confirmation = GuardConfirmation(action, clientName: client?.name)
+        if install, let client {
+            let readiness = VPNInstallReadiness(vpnStatus: lastVPNStatus)
+            if let reason = readiness.logReason, let title = readiness.alertTitle(clientName: client.name),
+               let text = readiness.alertText(clientName: client.name) {
+                DebugLog.write("firewall.skipped action=install reason=\(reason) client=\(client.rawValue)")
+                if askToRetry(text, title: title) { DispatchQueue.main.async { [weak self] in self?.confirmGuardChange(expecting: nil) } }
+                return
+            }
+        }
+        let draftServer = install ? client.flatMap { settings.unappliedDraftServer(for: $0) } : nil
+        if let draftServer { DebugLog.write("firewall.confirmation.draft client=\(client?.rawValue ?? "none") applied=\(draftServer)") }
+        let confirmation = GuardConfirmation(action, clientName: client?.name, unappliedDraftServer: draftServer)
         NSApp.activate(ignoringOtherApps: true)
         DebugLog.write("firewall.confirmation.open action=\(operation) client=\(client?.rawValue ?? "none")")
-        guard confirmation.runModal() else {
+        let decision = confirmation.runDecision()
+        if decision == .openSettings {
+            DebugLog.write("firewall.confirmation.open-settings action=\(operation)")
+            settings.present(tab: .server)
+            return
+        }
+        guard decision == .accept else {
             DebugLog.write("firewall.confirmation.cancelled action=\(operation)")
             return
         }

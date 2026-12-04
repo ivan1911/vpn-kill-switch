@@ -327,6 +327,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         }
     }
 
+    /// The applied VPN server label when `client` has an unapplied draft in Settings, else nil.
+    func unappliedDraftServer(for client: VPNClient) -> String? {
+        let stored = storedFields(for: client)
+        let applied = readConfiguration()?.endpoints[client] ?? stored.applied?.peer
+        return stored.draft == nil ? nil : applied?.label
+    }
+
     private func fields(for client: VPNClient?) -> ServerFields {
         client.map { storedFields(for: $0).fields } ?? ServerFields()
     }

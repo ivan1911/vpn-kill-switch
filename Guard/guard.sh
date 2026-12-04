@@ -13,12 +13,13 @@ file=$saved_file
 . "$(dirname "$0")/profile.sh"
 . "$(dirname "$0")/direct.sh"
 
+# Prints the allowed tunnel interface, or "blocked KEY" (see vpn_tunnel in profile.sh).
+# Also "blocked settings-invalid" when the saved VPN settings cannot be read.
 selected_interface() {
-    if load_settings "$1" && vpn=$(vpn_status "$applied_client"); then vpn_interface "$vpn"; fi
+    if load_settings "$1"; then vpn_tunnel "$applied_client"; else echo 'blocked settings-invalid'; fi
 }
 if [ "${1:-}" = --check ]; then
-    iface=$(selected_interface "${2:-$file}")
-    echo "${iface:-blocked}"
+    selected_interface "${2:-$file}"
     exit 0
 fi
 # Apply can verify a candidate while keeping the previous file installed.

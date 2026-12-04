@@ -89,13 +89,56 @@ probe() {
     /usr/bin/curl -q -4 --noproxy '*' --interface "$1" -fsS --max-time 5 \
         --output /dev/null https://www.apple.com/library/test/success.html
 }
+# A client that is still connecting (for example after a server change) gets a bounded wait.
+# The key line is machine-readable for the menu; the sentence above it is for people.
 initial=$(/bin/sh "$stage/guard" --check "$stage/anchor")
-if [ "$initial" = blocked ]; then
-    echo "Connect $(client_name "$applied_client") and run the installer again." >&2
-    exit 1
+waited=0
+while [ "$initial" = 'blocked vpn-connecting' ] && [ "$waited" -lt 15 ]; do
+    guard_debug install.stage vpn-wait
+    sleep 1
+    waited=$((waited + 1))
+    initial=$(/bin/sh "$stage/guard" --check "$stage/anchor")
+done
+case "$initial" in
+    blocked*)
+        reason=${initial#blocked }
+        name=$(client_name "$applied_client")
+        case "$reason" in
+            vpn-connecting) echo "$name is still connecting. Wait until it is connected, then run the installer again." >&2 ;;
+            vpn-no-profile) echo "macOS has no VPN profile for $name. Add its VPN configuration in $name, then run the installer again." >&2 ;;
+            vpn-multiple-profiles) echo "macOS has more than one VPN profile for $name. Remove the extra profiles, then run the installer again." >&2 ;;
+            vpn-no-interface) echo "$name reports Connected but its tunnel interface is missing or ambiguous. Reconnect $name and run the installer again." >&2 ;;
+            vpn-status-unavailable) echo "macOS VPN status could not be read. Check that you are signed in at the console, then run the installer again." >&2 ;;
+            settings-invalid) echo 'The saved VPN settings are invalid. Set a valid VPN server in Settings first.' >&2 ;;
+            *) reason=vpn-disconnected; echo "Connect $name and run the installer again." >&2 ;;
+        esac
+        echo "install-problem=$reason" >&2
+        exit 1
+        ;;
+esac
+guard_debug install.stage https-precheck
+probe "$initial" || { echo 'VPN HTTPS check failed before installation. Rules were not activated.' >&2; exit 1; }
+# The client must be talking to the VPN server saved in Settings, not just to some server.
+# A socket to <address>.<port> in any state but LISTEN proves it. Exact field equality keeps
+# 1.2.3.4.443 apart from 1.2.3.44.443 and 1.2.3.4.4430. UDP clients often use unconnected sockets, so UDP is skipped.
+server_socket() {
+    /usr/sbin/netstat -an -p tcp | awk -v peer="$address.$port" '$1 ~ /^tcp/ && $5 == peer && $6 != "LISTEN" { found = 1 } END { exit !found }'
+}
+if [ "$transport" = udp ]; then
+    guard_debug install.stage server-check-skipped-udp
 else
-    guard_debug install.stage https-precheck
-    probe "$initial" || { echo 'VPN HTTPS check failed before installation. Rules were not activated.' >&2; exit 1; }
+    guard_debug install.stage server-check
+    if ! server_socket; then
+        # One bounded retry: a fresh probe reopens a connection that just closed while idle.
+        guard_debug install.stage server-check-retry
+        sleep 1
+        probe "$initial" || true
+        if ! server_socket; then
+            echo "$(client_name "$applied_client") has no connection to the saved VPN server $address:$port/$transport. Check the VPN server in Settings or in $(client_name "$applied_client"), then run the installer again. Rules were not activated." >&2
+            echo 'install-problem=vpn-server-unused' >&2
+            exit 1
+        fi
+    fi
 fi
 # Back up every file we replace, including a peer saved before first install.
 mkdir "$stage/old"
@@ -185,15 +228,18 @@ pfctl -f "$conf"
 "$base/guard" --install-tick
 launchctl enable "system/$label"
 launchctl bootstrap system "$plist"
-if [ "$initial" != blocked ]; then
-    guard_debug install.stage https-verify
-    verified=no
-    for delay in 1 3 5; do
-        sleep "$delay"
-        live=$("$base/guard" --check) || live=blocked
-        if [ "$live" != blocked ] && probe "$live"; then verified=yes; break; fi
-    done
-    [ "$verified" = yes ] || exit 1
-fi
+guard_debug install.stage https-verify
+verified=no
+for delay in 1 3 5; do
+    sleep "$delay"
+    # The service skips its ticks while this transaction holds the lock, so reconcile the tunnel
+    # rule here, as right after activation. A failed tick must not abort the loop through set -e:
+    # the client may still be settling. A lasting failure leaves a stale or missing rule, so the
+    # check or probe below fails and the exit trap rolls the installation back.
+    "$base/guard" --install-tick || echo 'The guard could not refresh the tunnel rule; checking again.' >&2
+    live=$("$base/guard" --check) || live=blocked
+    case "$live" in blocked*) ;; *) if probe "$live"; then verified=yes; break; fi ;; esac
+done
+[ "$verified" = yes ] || exit 1
 guard_debug install.stage complete
 echo 'Protection enabled. To remove it, run sudo /Library/PrivilegedHelperTools/local.shadowrocket-killswitch/remove'

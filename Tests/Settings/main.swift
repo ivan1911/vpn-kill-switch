@@ -400,6 +400,14 @@ func verifyCachedEndpoints() {
     selectClient(.shadowrocket, using: picker)
     address.stringValue = ""
     relaunched.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+    precondition(relaunched.unappliedDraftServer(for: .shadowrocket) == "203.0.113.7:443/TCP",
+                 "A draft must be reported with the applied VPN server.")
+    precondition(relaunched.unappliedDraftServer(for: .happPlus) == nil, "A client without a draft reports none.")
+    address.stringValue = "203.0.113.7"
+    relaunched.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+    precondition(relaunched.unappliedDraftServer(for: .shadowrocket) == nil, "A draft equal to the applied server is no draft.")
+    address.stringValue = ""
+    relaunched.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
     let newSR = Peer(address: "203.0.113.99", port: "9443", transport: "udp")!
     let newHP = Peer(address: "198.51.100.99", port: "443", transport: "tcp")!
     let updatedSR = VPNConfiguration(client: .shadowrocket, peer: newSR, preserving: bothConfigured)

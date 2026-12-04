@@ -1,4 +1,5 @@
 import Foundation
+import SystemConfiguration
 
 enum KillSwitchAction: String {
     case install = "Install Kill Switch"
@@ -13,6 +14,44 @@ enum GuardState: Equatable {
         case .active, .blocked, .attention: return .remove
         case .inactive: return .install
         case .unknown: return nil
+        }
+    }
+}
+
+/// Whether Install Kill Switch can proceed given what the menu already knows about the selected VPN client.
+/// `nil` (state not observed yet) proceeds so the installer decides.
+enum VPNInstallReadiness: Equatable {
+    case proceed, connecting, disconnected
+
+    init(vpnStatus: SCNetworkConnectionStatus?) {
+        switch vpnStatus {
+        case nil, .connected?: self = .proceed
+        case .connecting?: self = .connecting
+        default: self = .disconnected
+        }
+    }
+
+    var logReason: String? {
+        switch self {
+        case .proceed: return nil
+        case .connecting: return "vpn-connecting"
+        case .disconnected: return "vpn-not-connected"
+        }
+    }
+
+    func alertTitle(clientName: String) -> String? {
+        switch self {
+        case .proceed: return nil
+        case .connecting: return "\(clientName) is still connecting"
+        case .disconnected: return "Connect \(clientName) first"
+        }
+    }
+
+    func alertText(clientName: String) -> String? {
+        switch self {
+        case .proceed: return nil
+        case .connecting: return "Wait until \(clientName) shows Connected, then choose Install Kill Switch again."
+        case .disconnected: return "Connect \(clientName) to your VPN server, then choose Install Kill Switch again. The installer needs a working connection."
         }
     }
 }
