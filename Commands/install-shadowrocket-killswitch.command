@@ -1719,6 +1719,16 @@ probe() {
     /usr/bin/curl -q -4 --noproxy '*' --interface "$1" -fsS --max-time 5 \
         --output /dev/null https://www.apple.com/library/test/success.html
 }
+https_precheck() {
+    probe "$1" && return 0
+    result=$?
+    # Retry only a timeout, before any rules change. Each attempt stays bounded
+    # by probe's five-second deadline; verification after activation stays strict.
+    [ "$result" = 28 ] || return "$result"
+    guard_debug install.stage https-precheck-retry
+    sleep 1
+    probe "$1"
+}
 # A client that is still connecting (for example after a server change) gets a bounded wait.
 # The key line is machine-readable for the menu; the sentence above it is for people.
 initial=$(/bin/sh "$stage/guard" --check "$stage/anchor")
@@ -1747,7 +1757,7 @@ case "$initial" in
         ;;
 esac
 guard_debug install.stage https-precheck
-probe "$initial" || { echo 'VPN HTTPS check failed before installation. Rules were not activated.' >&2; exit 1; }
+https_precheck "$initial" || { echo 'VPN HTTPS check failed before installation. Rules were not activated.' >&2; exit 1; }
 # The client must be talking to the VPN server saved in Settings, not just to some server.
 # A socket to <address>.<port> in any state but LISTEN proves it. Exact field equality keeps
 # 1.2.3.4.443 apart from 1.2.3.44.443 and 1.2.3.4.4430. UDP clients often use unconnected sockets, so UDP is skipped.

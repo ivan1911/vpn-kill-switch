@@ -67,6 +67,8 @@ The installer checks the applied client's tunnel with `guard --check`. It prints
 
 After the HTTPS precheck succeeds (the probe opens tunnel traffic) and before any backup or activation, the installer checks that the client uses the saved VPN server. For TCP it reads `/usr/sbin/netstat -an -p tcp` and requires a socket whose foreign address field equals `<address>.<port>` exactly, in any state except `LISTEN`. If none exists it waits one second, repeats the probe once and checks again (journal stages `server-check`, `server-check-retry`); at most about 6 extra seconds. Failure prints a sentence naming the saved `address:port/transport` and `install-problem=vpn-server-unused`, and nothing is activated. UDP is skipped because QUIC-style clients use unconnected sockets; the journal records `server-check-skipped-udp`.
 
+The HTTPS precheck requests `https://www.apple.com/library/test/success.html` over the selected VPN interface, with IPv4, no HTTP proxy and a five-second timeout. A timeout (curl exit 28) triggers one retry after one second, recorded as `https-precheck-retry`. Both attempts must fail before a timeout stops installation; other errors stop it immediately. This adds at most about six seconds. After activation, the existing verification loop checks up to three times, waiting 1, 3 and 5 seconds and reconciling the tunnel before each check. If none succeeds, installation rolls back.
+
 ## Commands and recovery
 
 | Command | Project file | Action |

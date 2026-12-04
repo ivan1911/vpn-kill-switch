@@ -244,7 +244,7 @@ enum Admin {
     private static let diagnosticValues: [String: Set<String>] = [
         "install.stage": ["precheck", "precheck-passed", "settings", "validate-anchor",
                           "validate-service", "validate-pf-config", "vpn-precheck", "vpn-wait", "https-precheck",
-                          "server-check", "server-check-retry", "server-check-skipped-udp",
+                          "https-precheck-retry", "server-check", "server-check-retry", "server-check-skipped-udp",
                           "activate", "https-verify", "rollback", "complete"],
         "vpn.context": ["console-user", "console-lookup-failed", "root-direct", "user-direct"],
         "vpn.list": ["failed", "parse-failed"],

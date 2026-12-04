@@ -54,6 +54,7 @@ precondition(cancelled.cancelled && cancelled.sample == nil)
 let diagnostics = #"""
     if [ -n "$VPN_KS_DEBUG_MARKER" ]; then
         printf '%s install.stage vpn-precheck\n' "$VPN_KS_DEBUG_MARKER" >&2
+        printf '%s install.stage https-precheck-retry\n' "$VPN_KS_DEBUG_MARKER" >&2
         printf '%s vpn.interface utun4\n' "$VPN_KS_DEBUG_MARKER" >&2
         printf '%s vpn.interface utun4-extra\n' "$VPN_KS_DEBUG_MARKER" >&2
         printf '%s vpn.state unknown https://secret.invalid\n' "$VPN_KS_DEBUG_MARKER" >&2
@@ -64,7 +65,7 @@ var events: [String] = []
 let logged = try change(diagnostics + "\necho 'Operation failed' >&2; exit 17", debug: true) { events.append($0) }
 precondition(!logged.ok && logged.message == "Operation failed")
 precondition(logged.sample?.snapshot.contains("Unexpected debug environment") == false)
-precondition(events == ["install.stage=vpn-precheck", "vpn.interface=utun4", "operation.exit code=17"])
+precondition(events == ["install.stage=vpn-precheck", "install.stage=https-precheck-retry", "vpn.interface=utun4", "operation.exit code=17"])
 events.removeAll()
 let unlogged = try change(diagnostics + "\necho 'Operation complete'") { events.append($0) }
 precondition(unlogged.ok && unlogged.message == "Operation complete")
