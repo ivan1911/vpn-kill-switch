@@ -29,6 +29,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/release/"*.dmg \
-            --verify-tag --title "VPN Kill Switch ${GITHUB_REF_NAME#v}" \
-            --notes "For macOS 13 or later, choose Universal for either Mac, arm64 for Apple Silicon, or x86_64 for Intel. Open the image and drag VPN Kill Switch to Applications. The app is ad hoc signed and has not been notarized."
+          set -eu
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/release/"*.dmg --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/release/"*.dmg \
+              --verify-tag --title "VPN Kill Switch ${GITHUB_REF_NAME#v}" \
+              --notes "For macOS 13 or later, choose Universal for either Mac, arm64 for Apple Silicon, or x86_64 for Intel. Open the image and drag VPN Kill Switch to Applications. The app is ad hoc signed and has not been notarized."
+          fi
