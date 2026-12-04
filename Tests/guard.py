@@ -116,6 +116,13 @@ case "$8" in */new.conf) test ! -e "$KS_TEST/fail-saveconf" ;; esac
 ''')
     stub("curl", '''
 case "$*" in *api.openai.com*) exit 99 ;; esac
+if [ -f "$KS_TEST/probe-results" ]; then
+    result=$(head -n 1 "$KS_TEST/probe-results")
+    tail -n +2 "$KS_TEST/probe-results" > "$KS_TEST/probe-results.next"
+    mv "$KS_TEST/probe-results.next" "$KS_TEST/probe-results"
+    echo "${result:-0}" >> "$KS_TEST/probe-calls"
+    [ "${result:-0}" = 0 ] || exit "$result"
+fi
 if [ -e "$KS_TEST/fail-probe" ] && [ -e "$KS_TEST/applied" ]; then exit 1; fi
 # Strict mode: like a real request, it only works through an interface the tunnel anchor passes.
 if [ -e "$KS_TEST/strict-probe" ] && [ -e "$KS_TEST/applied" ]; then
@@ -801,4 +808,31 @@ esac
     assert "VPN server: 203.0.113.91:8443/udp" in reinstalled
     assert anchor.read_bytes() == saved_profile
 
-print("Passed recovery, client switching, IPv4 exceptions, uplink changes, route conflicts and offline removal.")
+    # The new pre-install retry is timeout-only. A persistent failure leaves
+    # existing protection untouched; the three post-activation checks still apply.
+    env["VPN_KS_DEBUG_MARKER"] = "https-retry"
+    for results, succeeds, expected_calls, retries in [
+        ([28, 0, 0], True, [28, 0, 0], 1),
+        ([28, 28, 0], False, [28, 28], 1),
+        ([60, 0], False, [60], 0),
+        ([0, 0], True, [0, 0], 0),
+        ([0, 28, 0], True, [0, 28, 0], 0),
+        ([0, 28, 28, 28, 0], False, [0, 28, 28, 28], 0),
+    ]:
+        watched = [conf, anchor, plist, guard, token, runtime / "base", runtime / "tunnel"]
+        before = {path: path.read_bytes() for path in watched}
+        (root / "probe-results").write_text("".join(f"{code}\n" for code in results))
+        result = run(installer, success=succeeds)
+        assert [int(code) for code in (root / "probe-calls").read_text().split()] == expected_calls
+        assert result.stderr.count("install.stage https-precheck-retry") == retries
+        if not succeeds:
+            assert {path: path.read_bytes() for path in watched} == before
+            if results[0] != 0:
+                assert "Rules were not activated." in result.stderr
+                assert "install.stage activate" not in result.stderr
+            else:
+                assert "install.stage rollback" in result.stderr
+        (root / "probe-results").unlink()
+        (root / "probe-calls").unlink()
+
+print("Passed recovery, client switching, IPv4 exceptions, uplink changes, route conflicts, offline removal and HTTPS retries.")
