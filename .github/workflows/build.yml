@@ -1,0 +1,61 @@
+name: Build macOS development disk image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Verify shell commands and guard regressions
+        run: |
+          set -eu
+          python3 Tools/package-commands.py
+          git diff --exit-code -- Commands
+          for script in Commands/*.command; do /bin/sh -n "$script"; done
+          /bin/sh Tests/build-version.sh
+          /bin/sh Tests/peer.sh
+          /bin/sh Tests/clients.sh
+          /bin/sh Tests/upgrade-service.sh
+          python3 Tests/guard.py
+
+      - name: Build universal development disk image
+        run: ./build-dmg.sh
+
+      - name: Verify packaged application
+        run: |
+          set -eu
+          app="build/VPN Kill Switch.app"
+          version=$(/usr/libexec/PlistBuddy -c 'Print VPNBuildIdentifier' "$app/Contents/Info.plist")
+          image="build/VPN Kill Switch-$version.dmg"
+          test "$version" = "$(cat VERSION)-dev+g$(git rev-parse --short=7 HEAD)"
+          mount_dir=$(mktemp -d)
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount_dir" "$image"
+          trap 'hdiutil detach -quiet "$mount_dir"' EXIT
+          bundle="$mount_dir/VPN Kill Switch.app"
+          exe=Contents/MacOS/VPNKillSwitch
+          test "$(/usr/libexec/PlistBuddy -c 'Print VPNSourceCommit' "$bundle/Contents/Info.plist")" = "$GITHUB_SHA"
+          slices=$(lipo -archs "$bundle/$exe")
+          for arch in arm64 x86_64; do
+            case " $slices " in *" $arch "*) ;; *) exit 1 ;; esac
+          done
+          codesign --verify --deep --strict --all-architectures "$bundle"
+          cmp "$app/$exe" "$bundle/$exe"
+          diff -r Commands "$mount_dir/Commands"
+          test "$(readlink "$mount_dir/Applications")" = /Applications
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: VPN-Kill-Switch-development-${{ github.sha }}
+          path: build/*.dmg
+          if-no-files-found: error

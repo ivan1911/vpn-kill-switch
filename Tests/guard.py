@@ -1,6 +1,7 @@
 """Exercise the packaged shell commands on a temporary filesystem without root or network."""
 import json
 import os
+import plistlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -268,8 +269,48 @@ esac
     assert (runtime / "root").read_text().splitlines()[0] == f'anchor "{name}" quick all'
     assert (runtime / "tunnel").read_text().strip() == 'pass quick on utun4 all no state'
 
-    # A legacy file resolves Shadowrocket even if both apps are installed.
     guard = helpers / "guard"
+    # Before the public bundle rename, the installed service read the old plist.
+    # A new menu/checker must see the same exceptions before any service upgrade.
+    public_prefs = root / "Library/Preferences/io.github.ivan1911.vpn-kill-switch.exceptions.plist"
+    legacy_prefs = root / "Library/Preferences/ru.olddevs.vpn-killswitch.exceptions.plist"
+    legacy_prefs.write_bytes(plistlib.dumps({"Destinations": "192.168.0.0/16"}))
+    current_guard = guard.read_text()
+    old_guard = current_guard.replace("# direct-ipv4-preferences-v2\n", "")
+    old_guard = old_guard.replace(str(public_prefs), str(legacy_prefs))
+    guard.write_text(old_guard)
+    run(guard)
+    assert porcelain()[1]["direct"] == "192.168.0.0/16"
+    assert run(checker, args=("--list-direct",)).stdout.strip() == "192.168.0.0/16"
+    # Apply upgrades even a service that already had the original preferences marker.
+    run(peer, args=("--apply", "203.0.113.22", "443", "tcp"), stdin=template)
+    assert "# direct-ipv4-preferences-v2\n" in guard.read_text()
+    assert porcelain()[1]["direct"] == "192.168.0.0/16"
+    # A failed first save removes the new plist and restores the legacy policy.
+    (root / "route-conflict").touch()
+    run(exceptions, success=False, args=("192.168.0.0/16", "192.168.0.0/16\n8.8.8.8"))
+    (root / "route-conflict").unlink()
+    assert not public_prefs.exists()
+    assert porcelain()[1]["direct"] == "192.168.0.0/16"
+    # Saving exceptions also upgrades that service before publishing the new plist.
+    guard.write_text(old_guard)
+    run(exceptions, args=("192.168.0.0/16", "8.8.8.8"))
+    assert "# direct-ipv4-preferences-v2\n" in guard.read_text()
+    assert porcelain()[1]["direct"] == "8.8.8.8/32"
+    # An empty new list takes precedence over the retained old plist.
+    run(exceptions, args=("8.8.8.8/32", ""))
+    assert "direct" not in porcelain()[1]
+    assert legacy_prefs.exists()
+    public_prefs.unlink()
+    # Legacy plists have the same safety checks as the new preferences.
+    legacy_prefs.write_text("invalid plist")
+    assert "malformed" in run(checker, success=False, args=("--list-direct",)).stderr
+    legacy_prefs.unlink()
+    legacy_prefs.symlink_to(anchor)
+    assert "symbolic link" in run(checker, success=False, args=("--list-direct",)).stderr
+    legacy_prefs.unlink()
+    run(guard)
+    # A legacy file resolves Shadowrocket even if both apps are installed.
     (root / "happ-present").touch()
     run(installer, args=("--check-client", "happ-plus"))
     anchor.write_text("\n".join(line for line in anchor.read_text().splitlines()
@@ -399,7 +440,7 @@ esac
 
     # A live Apply from a legacy installed service upgrades it without requiring
     # the destination to connect. Its next tick reads the applied client.
-    guard.write_text(guard.read_text().replace("# direct-ipv4-preferences\n", ""))
+    guard.write_text(guard.read_text().replace("# direct-ipv4-preferences-v2\n", ""))
     (root / "test-handover").touch()
     (root / "handover").unlink()
     run(peer, args=args, stdin=template)
@@ -722,7 +763,7 @@ esac
     assert "Allowed tunnel: utun12" in run(checker).stdout
     # A GUI-only upgrade from the previous service and a failed route change
     # both leave a working verified guard. No reinstall or reconnect is needed.
-    guard.write_text(guard.read_text().replace("# direct-ipv4-preferences\n", ""))
+    guard.write_text(guard.read_text().replace("# direct-ipv4-preferences-v2\n", ""))
     run(exceptions, args=("", "8.8.8.8"))
     assert "# direct-ipv4-preferences" in guard.read_text() and "8.8.8.8/32" in managed()
     # Saving with no uplink succeeds and applies once Wi-Fi or Ethernet returns.

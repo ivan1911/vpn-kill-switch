@@ -106,7 +106,7 @@ if [ "$live" = yes ]; then
         echo 'The installed VPN service is incomplete. Reinstall the kill switch before applying settings.' >&2
         exit 1
     fi
-    if ! grep -Fxq '# direct-ipv4-preferences' "$base/guard"; then upgrade_service; fi
+    if ! grep -Fxq '# direct-ipv4-preferences-v2' "$base/guard"; then upgrade_service; fi
     launchctl print "system/$label" >/dev/null 2>&1 || {
         echo 'The installed VPN service is inactive. Reinstall the kill switch before applying settings.' >&2
         exit 1

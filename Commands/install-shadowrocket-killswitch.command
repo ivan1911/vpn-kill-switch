@@ -164,6 +164,7 @@ unload() {
 # Sourced by the packaged guard, checker and uninstaller.
 direct_file=/etc/vpn-ks-direct.conf
 direct_preferences=/Library/Preferences/io.github.ivan1911.vpn-kill-switch.exceptions.plist
+direct_legacy_preferences=/Library/Preferences/ru.olddevs.vpn-killswitch.exceptions.plist
 direct_journal=/var/run/local.shadowrocket-guard.routes
 
 # IPv4 helpers shared by the awk programs below, which prepend this text.
@@ -202,10 +203,11 @@ direct_parse() {
     }' "$1"
 }
 
-# Old installations used a text file. Once the app saves its preferences,
-# even an empty list takes precedence over the legacy values.
+# Read preferences from before the public bundle rename, then the original text
+# file. Once the app saves new preferences, even an empty list takes precedence.
 direct_read() {
     path=$direct_preferences
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then path=$direct_legacy_preferences; fi
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then path=$direct_file; fi
     [ ! -L "$path" ] || { echo 'The saved exceptions file is a symbolic link.' >&2; return 1; }
     [ -e "$path" ] || return 0
@@ -214,7 +216,7 @@ direct_read() {
     case "$mode" in 0:[0-7][0145][0145]) ;; *) echo 'Exception settings have unsafe permissions.' >&2; return 1 ;; esac
     # --list-direct uses EX_NOPERM only after the file itself passes safety checks.
     [ -r "$path" ] || { echo 'Administrator access is needed to read exceptions.' >&2; return 77; }
-    if [ "$path" = "$direct_preferences" ]; then
+    if [ "$path" != "$direct_file" ]; then
         plutil -extract Destinations raw -expect string "$path" ||
             { echo 'The exception preferences are malformed.' >&2; return 1; }
     else cat "$path"; fi
@@ -646,7 +648,7 @@ if [ "$live" = yes ]; then
         echo 'The installed VPN service is incomplete. Reinstall the kill switch before applying settings.' >&2
         exit 1
     fi
-    if ! grep -Fxq '# direct-ipv4-preferences' "$base/guard"; then upgrade_service; fi
+    if ! grep -Fxq '# direct-ipv4-preferences-v2' "$base/guard"; then upgrade_service; fi
     launchctl print "system/$label" >/dev/null 2>&1 || {
         echo 'The installed VPN service is inactive. Reinstall the kill switch before applying settings.' >&2
         exit 1
@@ -726,6 +728,7 @@ cat > "$stage/guard" <<'EMBEDDED_FILE'
 # selected-vpn-client
 # direct-ipv4-config
 # direct-ipv4-preferences
+# direct-ipv4-preferences-v2
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 umask 077
@@ -927,6 +930,7 @@ vpn_tunnel() {
 # Sourced by the packaged guard, checker and uninstaller.
 direct_file=/etc/vpn-ks-direct.conf
 direct_preferences=/Library/Preferences/io.github.ivan1911.vpn-kill-switch.exceptions.plist
+direct_legacy_preferences=/Library/Preferences/ru.olddevs.vpn-killswitch.exceptions.plist
 direct_journal=/var/run/local.shadowrocket-guard.routes
 
 # IPv4 helpers shared by the awk programs below, which prepend this text.
@@ -965,10 +969,11 @@ direct_parse() {
     }' "$1"
 }
 
-# Old installations used a text file. Once the app saves its preferences,
-# even an empty list takes precedence over the legacy values.
+# Read preferences from before the public bundle rename, then the original text
+# file. Once the app saves new preferences, even an empty list takes precedence.
 direct_read() {
     path=$direct_preferences
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then path=$direct_legacy_preferences; fi
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then path=$direct_file; fi
     [ ! -L "$path" ] || { echo 'The saved exceptions file is a symbolic link.' >&2; return 1; }
     [ -e "$path" ] || return 0
@@ -977,7 +982,7 @@ direct_read() {
     case "$mode" in 0:[0-7][0145][0145]) ;; *) echo 'Exception settings have unsafe permissions.' >&2; return 1 ;; esac
     # --list-direct uses EX_NOPERM only after the file itself passes safety checks.
     [ -r "$path" ] || { echo 'Administrator access is needed to read exceptions.' >&2; return 77; }
-    if [ "$path" = "$direct_preferences" ]; then
+    if [ "$path" != "$direct_file" ]; then
         plutil -extract Destinations raw -expect string "$path" ||
             { echo 'The exception preferences are malformed.' >&2; return 1; }
     else cat "$path"; fi
@@ -1404,6 +1409,7 @@ unload() {
 # Sourced by the packaged guard, checker and uninstaller.
 direct_file=/etc/vpn-ks-direct.conf
 direct_preferences=/Library/Preferences/io.github.ivan1911.vpn-kill-switch.exceptions.plist
+direct_legacy_preferences=/Library/Preferences/ru.olddevs.vpn-killswitch.exceptions.plist
 direct_journal=/var/run/local.shadowrocket-guard.routes
 
 # IPv4 helpers shared by the awk programs below, which prepend this text.
@@ -1442,10 +1448,11 @@ direct_parse() {
     }' "$1"
 }
 
-# Old installations used a text file. Once the app saves its preferences,
-# even an empty list takes precedence over the legacy values.
+# Read preferences from before the public bundle rename, then the original text
+# file. Once the app saves new preferences, even an empty list takes precedence.
 direct_read() {
     path=$direct_preferences
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then path=$direct_legacy_preferences; fi
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then path=$direct_file; fi
     [ ! -L "$path" ] || { echo 'The saved exceptions file is a symbolic link.' >&2; return 1; }
     [ -e "$path" ] || return 0
@@ -1454,7 +1461,7 @@ direct_read() {
     case "$mode" in 0:[0-7][0145][0145]) ;; *) echo 'Exception settings have unsafe permissions.' >&2; return 1 ;; esac
     # --list-direct uses EX_NOPERM only after the file itself passes safety checks.
     [ -r "$path" ] || { echo 'Administrator access is needed to read exceptions.' >&2; return 77; }
-    if [ "$path" = "$direct_preferences" ]; then
+    if [ "$path" != "$direct_file" ]; then
         plutil -extract Destinations raw -expect string "$path" ||
             { echo 'The exception preferences are malformed.' >&2; return 1; }
     else cat "$path"; fi

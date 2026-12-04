@@ -44,7 +44,7 @@ if [ -f "$plist" ] || [ -x "$base/guard" ]; then
     [ -f "$plist" ] && [ -x "$base/guard" ] && launchctl print "system/$label" >/dev/null 2>&1 ||
         { echo 'The installed service is incomplete or stopped. Reinstall it first.' >&2; exit 1; }
     installed=yes
-    if ! grep -Fxq '# direct-ipv4-preferences' "$base/guard"; then upgrade_service; fi
+    if ! grep -Fxq '# direct-ipv4-preferences-v2' "$base/guard"; then upgrade_service; fi
 fi
 published=yes
 mv -f "$stage/next" "$direct_preferences"

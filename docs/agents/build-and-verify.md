@@ -19,6 +19,8 @@ The Exceptions tab in `ExceptionsView.swift` uses the checker for reads and addr
 
 The app, system service and Terminal commands have separate lifetimes. Quitting or replacing the menu app leaves the installed service running. Building a new installer leaves the copies in `~/.local/bin` as they were. Compare those copies with `Commands/` when diagnosing different behavior from Terminal and the menu.
 
+Exception preferences from before the public bundle rename remain readable at `/Library/Preferences/ru.olddevs.vpn-killswitch.exceptions.plist`. The new `io.github.ivan1911.vpn-kill-switch.exceptions.plist` takes precedence, including an empty list; the original `/etc/vpn-ks-direct.conf` is the final fallback. Apply and exception saves upgrade services missing `# direct-ipv4-preferences-v2` before changing live settings, so the checker and service read the same list.
+
 ## Build the app or disk image
 
 - For shell-only work, run `python3 Tools/package-commands.py`. It generates the three standalone Finder commands in `Commands/`. The files in `Scripts/` are relative symlinks to them. Review the generated diff alongside edits to `Guard/`.
@@ -27,6 +29,8 @@ The app, system service and Terminal commands have separate lifetimes. Quitting 
 - Follow the [release policy](../../AGENTS.md#release-policy). Only prepare and publish a release when the user explicitly requests one. Set `VERSION` on the release branch using MAJOR for incompatible changes, MINOR for compatible features and PATCH for compatible fixes. Increment the numeric `CFBundleVersion` in `build.sh` for the release. [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - After the release PR merges into `main`, read its resulting full commit SHA from the merged pull request on GitHub. Use a clean worktree at that exact revision and run `./build-dmg.sh --release "$merge_sha"` there. The script checks the supplied SHA against HEAD. Release packages use `VERSION+g<7 hex digits>`. Publish the verified image separately after the merge, then update the download links. Keep the last published download available during development.
 - For an isolated development build use a Git worktree. A fresh `git archive` carries its source revision via `.git-revision`. An ordinary source copy without Git metadata displays `+unknown`.
+
+For development, pushing to `main` or manually running `Build macOS development disk image` builds and verifies a universal DMG in GitHub Actions. Download it from that run's artifacts. This workflow keeps `VERSION` unchanged and does not create a tag or GitHub release.
 
 ### Publish a macOS release
 

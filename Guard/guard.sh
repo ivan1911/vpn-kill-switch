@@ -2,6 +2,7 @@
 # selected-vpn-client
 # direct-ipv4-config
 # direct-ipv4-preferences
+# direct-ipv4-preferences-v2
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 umask 077
