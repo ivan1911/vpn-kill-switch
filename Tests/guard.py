@@ -35,8 +35,21 @@ case "$4" in
 esac
 ''')
     stub("stat", 'case "$*" in *%u:%Lp*) echo "${KS_CONFIG_MODE:-0:644}" ;; *) echo 501 ;; esac')
-    for name_of_tool in ("route", "netstat"):
-        stub(name_of_tool, f'exec /usr/bin/python3 "{project}/Tests/direct-route.py" {name_of_tool} "$@"')
+    stub("route", f'exec /usr/bin/python3 "{project}/Tests/direct-route.py" route "$@"')
+    # Socket listing (-an) comes from the fixture file; every other call is the route-table fixture.
+    # Without a file, the VPN servers used by the install fixtures have a live TCP socket.
+    stub("netstat", f'''
+if [ "$1" = -an ]; then
+    echo 'Active Internet connections (including servers)'
+    echo 'Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)'
+    if [ -f "$KS_TEST/sockets" ]; then cat "$KS_TEST/sockets"; else
+        echo 'tcp4       0      0  198.18.0.1.51274       203.0.113.22.443       ESTABLISHED'
+        echo 'tcp4       0      0  198.18.0.1.51275       198.51.100.8.443       ESTABLISHED'
+    fi
+    exit 0
+fi
+exec /usr/bin/python3 "{project}/Tests/direct-route.py" netstat "$@"
+''')
     stub("sudo", 'touch "$KS_TEST/sudo-requested"; exit 1')  # Never prompt for or use real privileges.
     stub("ifconfig", 'test ! -f "$KS_TEST/interface-absent"')
     stub("scutil", """
@@ -53,10 +66,19 @@ case "$2" in
     fi ;;
   status)
     case "$3" in
-        11111111-2222-3333-4444-555555555555) printf 'Connected\\nInterfaceName : utun4\\n' ;;
+        11111111-2222-3333-4444-555555555555)
+            if [ -e "$KS_TEST/sr-status" ]; then cat "$KS_TEST/sr-status"
+            else printf 'Connected\\nInterfaceName : utun4\\n'; fi ;;
         aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)
             test ! -f "$KS_TEST/error-vpn-status"
-            if [ -e "$KS_TEST/happ-state" ]; then
+            if [ -e "$KS_TEST/happ-sequence" ]; then
+                # One state per status read; the last one repeats.
+                head -n 1 "$KS_TEST/happ-sequence" | tr ';' '\\n'
+                if [ "$(wc -l < "$KS_TEST/happ-sequence")" -gt 1 ]; then
+                    tail -n +2 "$KS_TEST/happ-sequence" > "$KS_TEST/happ-sequence.next"
+                    mv "$KS_TEST/happ-sequence.next" "$KS_TEST/happ-sequence"
+                fi
+            elif [ -e "$KS_TEST/happ-state" ]; then
                 cat "$KS_TEST/happ-state"
             elif [ -e "$KS_TEST/happ-interface" ]; then
                 printf 'Connected\\nInterfaceName : %s\\n' "$(cat "$KS_TEST/happ-interface")"
@@ -72,7 +94,9 @@ case "$1" in
     print) test -f "$KS_TEST/loaded" ;;
     bootout) rm -f "$KS_TEST/loaded" ;;
     enable) exit 0 ;;
-    bootstrap) touch "$KS_TEST/loaded" ;;
+    bootstrap) touch "$KS_TEST/loaded"
+        # Fixture hook: the client changes state right after activation.
+        if [ -e "$KS_TEST/sr-status-after" ]; then mv "$KS_TEST/sr-status-after" "$KS_TEST/sr-status"; fi ;;
     kickstart) test -f "$KS_TEST/loaded" ;;
     asuser) case "$*" in *osascript*)
                 while [ "${1##*/}" != osascript ]; do shift; done
@@ -92,6 +116,11 @@ case "$8" in */new.conf) test ! -e "$KS_TEST/fail-saveconf" ;; esac
     stub("curl", '''
 case "$*" in *api.openai.com*) exit 99 ;; esac
 if [ -e "$KS_TEST/fail-probe" ] && [ -e "$KS_TEST/applied" ]; then exit 1; fi
+# Strict mode: like a real request, it only works through an interface the tunnel anchor passes.
+if [ -e "$KS_TEST/strict-probe" ] && [ -e "$KS_TEST/applied" ]; then
+    while [ "$1" != --interface ]; do shift; done
+    grep -qxF "pass quick on $2 all no state" "$KS_TEST/runtime/tunnel" || exit 1
+fi
 ''')
     stub("pfctl", '''
 runtime=$KS_TEST/runtime
@@ -150,7 +179,7 @@ esac
         for prefix in ('/etc/', '/var/run/', '/Library/'):
             script = script.replace(prefix, location + prefix)
         script = script.replace('PATH=/usr/bin:', 'PATH=' + str(tools) + ':/usr/bin:')
-        for cmd in ('/usr/bin/sudo', '/usr/bin/curl', '/bin/launchctl', '/usr/sbin/scutil', '/usr/bin/osascript', '/sbin/pfctl'):
+        for cmd in ('/usr/bin/sudo', '/usr/bin/curl', '/bin/launchctl', '/usr/sbin/scutil', '/usr/sbin/netstat', '/usr/bin/osascript', '/sbin/pfctl'):
             script = script.replace(cmd, str(tools / Path(cmd).name))
         return script
 
@@ -200,6 +229,40 @@ esac
     run(installer, success=False, args=("203.0.113.22", "443", "tcp"))
     assert conf.read_text() == original and not plist.exists() and not token.exists()
     (root / "fail-probe").unlink()
+    # The client must hold a live, non-listening TCP socket to the saved VPN server. Nothing is activated otherwise.
+    env["VPN_KS_DEBUG_MARKER"] = "server-check"
+    def unused(rows):
+        (root / "sockets").write_text("".join(f"tcp4 0 0 198.18.0.1.51274 {row}\n" for row in rows))
+        result = run(installer, success=False, args=("203.0.113.22", "443", "tcp"))
+        lines = result.stderr.splitlines()
+        assert [l for l in lines if l.startswith("install-problem=")] == ["install-problem=vpn-server-unused"], result.stderr
+        assert lines[-1] == "install-problem=vpn-server-unused"
+        assert "Shadowrocket has no connection to the saved VPN server 203.0.113.22:443/tcp" in result.stderr
+        assert "Check the VPN server in Settings or in Shadowrocket" in result.stderr
+        assert "server-check server-check-retry" not in result.stderr and "install.stage server-check-retry" in result.stderr
+        assert "install.stage activate" not in result.stderr
+        assert conf.read_text() == original and not plist.exists() and not token.exists() and not anchor.exists()
+        assert not (root / "runtime/enabled").exists() and not (root / "loaded").exists()
+    unused(["198.51.100.8.443 ESTABLISHED"])
+    unused([])
+    # Near misses never match: longer address, longer port, shorter address, wrong port, listener, local side.
+    unused(["203.0.113.222.443 ESTABLISHED", "203.0.113.22.4430 ESTABLISHED", "203.0.113.2.443 ESTABLISHED",
+            "13.0.113.22.443 ESTABLISHED", "203.0.113.22.80 ESTABLISHED", "203.0.113.22.443 LISTEN"])
+    (root / "sockets").write_text("tcp4 0 0 203.0.113.22.443 198.18.0.1.51274 ESTABLISHED\n"
+                                  "udp4 0 0 198.18.0.1.5000 203.0.113.22.443\n")
+    run(installer, success=False, args=("203.0.113.22", "443", "tcp"))
+    # Closing or half-open states still prove the client uses the server.
+    for state in ("SYN_SENT", "TIME_WAIT", "FIN_WAIT_2", "CLOSE_WAIT", "ESTABLISHED"):
+        (root / "sockets").write_text(f"tcp4 0 0 198.18.0.1.51274 203.0.113.22.443 {state}\n")
+        run(installer, args=("203.0.113.22", "443", "tcp"))
+        run(helpers / "remove")
+    # UDP cannot be checked reliably: skipped, journaled, installation continues.
+    (root / "sockets").write_text("")
+    skipped = run(installer, args=("203.0.113.22", "443", "udp"))
+    assert "install.stage server-check-skipped-udp" in skipped.stderr and "install.stage server-check\n" not in skipped.stderr
+    run(helpers / "remove")
+    (root / "sockets").unlink()
+    del env["VPN_KS_DEBUG_MARKER"]
     run(installer, args=("203.0.113.22", "443", "tcp"))
     runtime = root / "runtime"
     assert (runtime / "root").read_text().splitlines()[0] == f'anchor "{name}" quick all'
@@ -227,6 +290,26 @@ esac
     assert all(path.read_bytes() == contents for path, contents in saved.items())
     assert (root / "loaded").exists() and (runtime / "enabled").exists()
     (root / "fail-probe").unlink()
+    # The client moves to another tunnel interface after activation. The installer refreshes the tunnel rule
+    # itself while it holds the lock, so verification tests the new interface and succeeds.
+    (root / "strict-probe").touch()
+    (root / "sr-status-after").write_text("Connected\nInterfaceName : utun9\n")
+    run(installer)
+    assert (runtime / "tunnel").read_text().strip() == 'pass quick on utun9 all no state'
+    assert (root / "loaded").exists()
+    (root / "sr-status").unlink()
+    run(guard)
+    assert (runtime / "tunnel").read_text().strip() == 'pass quick on utun4 all no state'
+    # No working tunnel after activation: still rolls back to the previous configuration.
+    saved = {path: path.read_bytes() for path in (plist, anchor, guard, conf, helpers / "remove")}
+    (root / "sr-status-after").write_text("Disconnected\n")
+    run(installer, success=False)
+    assert all(path.read_bytes() == contents for path, contents in saved.items())
+    assert (root / "loaded").exists() and (runtime / "enabled").exists()
+    (root / "sr-status").unlink()
+    (root / "strict-probe").unlink()
+    run(guard)
+    assert (runtime / "tunnel").read_text().strip() == 'pass quick on utun4 all no state'
 
     # Normal maintenance after a system config replacement, with interrupted cleanup.
     conf.write_text(original)
@@ -579,9 +662,57 @@ esac
         (root / "happ-state").write_text(status)
         result = run(installer, success=False)
         assert f"{marker} {expected}" in result.stderr, result.stderr
-        assert "Connect Happ Plus" in result.stderr and "secret.invalid" not in result.stderr
+        assert ("tunnel interface is missing" if "Connected" in status else "Connect Happ Plus") in result.stderr
+        assert "secret.invalid" not in result.stderr
         assert not plist.exists() and not token.exists()
         (root / "happ-state").unlink()
+    # Every unavailable reason has its own sentence and key line; only plain Disconnected keeps the old text.
+    def refused(key, sentence, setup):
+        setup()
+        result = run(installer, success=False)
+        lines = result.stderr.splitlines()
+        assert f"install-problem={key}" in lines and sentence in result.stderr, result.stderr
+        assert [line for line in lines if line.startswith("install-problem=")] == [f"install-problem={key}"]
+        assert not plist.exists() and not token.exists()
+        return result
+    def sequence(*states):
+        (root / "happ-sequence").write_text("\n".join(states) + "\n")
+    # A Disconnected client fails at once: no wait is requested.
+    (root / "happ-state").write_text("Disconnected\n")
+    plain = refused("vpn-disconnected", "Connect Happ Plus and run the installer again.", lambda: None)
+    assert f"{marker} install.stage vpn-wait" not in plain.stderr
+    (root / "happ-state").unlink()
+    sequence("Disconnected")
+    refused("vpn-disconnected", "Connect Happ Plus and run the installer again.", lambda: None)
+    (root / "happ-sequence").unlink()
+    # Still connecting past the wait: bounded polling, then its own message.
+    sequence("Connecting")
+    waiting = refused("vpn-connecting", "Happ Plus is still connecting.", lambda: None)
+    assert waiting.stderr.count(f"{marker} install.stage vpn-wait") == 15
+    assert "Connect Happ Plus and run" not in waiting.stderr
+    (root / "happ-sequence").unlink()
+    # Connecting, then Connected within the wait: the install goes on.
+    sequence("Connecting", "Connecting", "Connected;InterfaceName : utun12")
+    recovered = run(installer)
+    assert recovered.stderr.count(f"{marker} install.stage vpn-wait") == 2, recovered.stderr
+    assert f"{marker} install.stage complete" in recovered.stderr
+    (root / "happ-sequence").unlink()
+    run(helpers / "remove")
+    refused("vpn-no-profile", "macOS has no VPN profile for Happ Plus.", (root / "no-happ-profile").touch)
+    (root / "no-happ-profile").unlink()
+    refused("vpn-multiple-profiles", "more than one VPN profile for Happ Plus", (root / "ambiguous-happ").touch)
+    (root / "ambiguous-happ").unlink()
+    refused("vpn-no-interface", "tunnel interface is missing or ambiguous",
+            lambda: (root / "happ-state").write_text("Connected\nInterfaceName : en0\n"))
+    (root / "happ-state").write_text("Connected\nInterfaceName : utun6\nInterfaceName : utun8\n")
+    refused("vpn-no-interface", "tunnel interface is missing or ambiguous", lambda: None)
+    (root / "happ-state").unlink()
+    refused("vpn-status-unavailable", "VPN status could not be read", (root / "error-vpn-list").touch)
+    (root / "error-vpn-list").unlink()
+    refused("vpn-status-unavailable", "VPN status could not be read", (root / "error-vpn-status").touch)
+    (root / "error-vpn-status").unlink()
+    refused("vpn-no-interface", "tunnel interface is missing or ambiguous", (root / "interface-absent").touch)
+    (root / "interface-absent").unlink()
     connected = run(installer)
     assert f"{marker} vpn.context console-user" in connected.stderr
     assert f"{marker} vpn.interface utun12" in connected.stderr

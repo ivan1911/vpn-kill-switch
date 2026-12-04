@@ -98,8 +98,25 @@ precondition(conflictAlert.requiresReload && conflictAlert.explanation.contains(
 precondition(conflictAlert.recoveryActions(logAvailable: false) == [.openSettings])
 let missingEnvelope = Admin.checkedResult(Admin.Result(ok: true, cancelled: false, message: "Tool output"), marker: "missing")
 precondition(Admin.Failure(.apply, result: missingEnvelope)?.details.contains("Tool output") == true)
-let disconnected = try change("echo 'Connect Happ Plus and run the installer again.' >&2; exit 1")
-precondition(Admin.Failure(.install, result: disconnected)?.explanation.contains("Connect") == true)
+// The installer's key line selects the explanation, never its English sentence.
+let installReasons: [(String, String)] = [
+    ("vpn-disconnected", "disconnected"), ("vpn-connecting", "still connecting"), ("vpn-no-profile", "no VPN profile"),
+    ("vpn-multiple-profiles", "more than one VPN profile"), ("vpn-no-interface", "tunnel interface"),
+    ("vpn-status-unavailable", "did not report"), ("settings-invalid", "saved VPN settings"),
+    ("vpn-server-unused", "saved in Settings")
+]
+precondition(Set(installReasons.map { $0.0 }) == Set(Admin.installProblemExplanations.keys))
+for (key, phrase) in installReasons {
+    let result = try change("echo 'Free-form sentence that may change.' >&2; echo 'install-problem=\(key)' >&2; exit 1")
+    let failure = Admin.Failure(.install, result: result)!
+    precondition(failure.explanation.contains(phrase), key)
+    precondition(!failure.details.contains("install-problem") && failure.details.contains("Free-form sentence"), key)
+}
+let unknownReason = try change("echo 'install-problem=future-key' >&2; exit 1")
+precondition(Admin.Failure(.install, result: unknownReason)!.explanation.hasPrefix("Installation could not verify"))
+precondition(Admin.Failure(.install, result: unknownReason)!.details.isEmpty)
+let prose = try change("echo 'Connect Happ Plus and run the installer again.' >&2; exit 1")
+precondition(Admin.Failure(.install, result: prose)!.explanation.hasPrefix("Installation could not verify"))
 let knownFailures: [(Admin.Failure.Kind, String, String, String)] = [
     (.apply, "PF is inactive. Check protection and retry Apply.", "PF is inactive", "Check Protection"),
     (.apply, "PF stopped during Apply.", "PF stopped during Apply", "Check Protection"),

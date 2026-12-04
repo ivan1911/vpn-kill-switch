@@ -113,6 +113,19 @@ enum Admin {
         return nil
     }
 
+    // The installer prints `install-problem=<key>` before it exits; keys are stable, its prose is not.
+    static let installProblemPrefix = "install-problem="
+    static let installProblemExplanations: [String: String] = [
+        "vpn-disconnected": "The applied VPN was disconnected. Connect the VPN, then retry.",
+        "vpn-connecting": "The applied VPN was still connecting after waiting about 15 seconds. Wait until it is connected, then retry.",
+        "vpn-no-profile": "macOS has no VPN profile for the applied VPN client. Add its VPN configuration in the client, then retry.",
+        "vpn-multiple-profiles": "macOS has more than one VPN profile for the applied VPN client. Remove the extra profiles in the client, then retry.",
+        "vpn-no-interface": "The applied VPN reports Connected, but its tunnel interface is missing or ambiguous. Reconnect the VPN, then retry.",
+        "vpn-status-unavailable": "macOS did not report the VPN status. Make sure you are signed in at the console, then retry.",
+        "settings-invalid": "The saved VPN settings are invalid. Open Settings and apply valid server details before installing.",
+        "vpn-server-unused": "The applied VPN client has no connection to the VPN server saved in Settings. Check the VPN server address and port in Settings or in the client, then retry."
+    ]
+
     struct Failure {
         enum Kind {
             case install, remove, apply, exceptions, readExceptions, monitor, monitorSetup
@@ -136,7 +149,12 @@ enum Admin {
 
         init?(_ kind: Kind, result: Result) {
             guard !result.ok, !result.cancelled else { return nil }
-            details = result.message
+            let keys = result.message.components(separatedBy: .newlines)
+                .filter { $0.hasPrefix(Admin.installProblemPrefix) }
+                .map { String($0.dropFirst(Admin.installProblemPrefix.count)).trimmingCharacters(in: .whitespaces) }
+            details = result.message.components(separatedBy: "\n")
+                .filter { !$0.hasPrefix(Admin.installProblemPrefix) }.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             switch kind {
             case .install:
                 title = "Could not install the kill switch"
@@ -165,8 +183,9 @@ enum Admin {
             requiresReload = kind == .exceptions && lines.contains { $0.hasPrefix("Exceptions changed elsewhere.") }
             if requiresReload {
                 explanation = "The saved exceptions changed while you were editing. Open Settings, click Reload and edit the latest list."
-            } else if kind == .install, lines.contains(where: { $0.hasPrefix("Connect ") && $0.hasSuffix(" and run the installer again.") }) {
-                explanation = "The applied VPN was disconnected or its tunnel was unavailable. Connect the VPN, then retry."
+            } else if kind == .install, let key = keys.last {
+                explanation = Admin.installProblemExplanations[key]
+                    ?? "Installation could not verify the VPN connection or set up its firewall rules. Check the VPN server in Settings, connect your VPN and retry."
             } else if kind == .install, lines.contains(where: { $0.hasPrefix("Set a valid VPN server") }) {
                 explanation = "A valid VPN server has not been saved. Open Settings and apply the server details before installing."
             } else if lines.contains(where: { $0.hasPrefix("Another firewall operation is in progress.") }) {
@@ -224,7 +243,8 @@ enum Admin {
 
     private static let diagnosticValues: [String: Set<String>] = [
         "install.stage": ["precheck", "precheck-passed", "settings", "validate-anchor",
-                          "validate-service", "validate-pf-config", "vpn-precheck", "https-precheck",
+                          "validate-service", "validate-pf-config", "vpn-precheck", "vpn-wait", "https-precheck",
+                          "server-check", "server-check-retry", "server-check-skipped-udp",
                           "activate", "https-verify", "rollback", "complete"],
         "vpn.context": ["console-user", "console-lookup-failed", "root-direct", "user-direct"],
         "vpn.list": ["failed", "parse-failed"],
