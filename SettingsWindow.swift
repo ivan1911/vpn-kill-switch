@@ -1,24 +1,5 @@
 import AppKit
 
-private struct ServerFields: Codable, Equatable {
-    var address = ""
-    var port = ""
-    var transport = Transport.tcp
-
-    var peer: Peer? {
-        Peer(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
-             port: port.trimmingCharacters(in: .whitespacesAndNewlines),
-             transport: transport.rawValue)
-    }
-}
-
-private struct StoredServerFields: Codable, Equatable {
-    var applied: ServerFields?
-    var draft: ServerFields?
-
-    var fields: ServerFields { draft ?? applied ?? ServerFields() }
-}
-
 private final class LinkButton: NSButton {
     override var isEnabled: Bool {
         didSet {
@@ -69,8 +50,6 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         var toolbarIdentifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
     }
 
-    private static let chooseClientTitle = "Choose a VPN client"
-
     let exceptions: ExceptionsView
     let geoIP: GeoIPStore
     var onGeoIPChange: (() -> Void)?
@@ -87,23 +66,20 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
     private let download = NSButton(title: "Download Database", target: nil, action: nil)
     private var databaseWasDownloading = false
     private let tabs = NSTabView()
+    private let diagnosticsDetails = NSStackView()
     private let debugLogging = NSButton(checkboxWithTitle: "Debug Logging", target: nil, action: nil)
     private let showLog = LinkButton(title: "Show in Finder", target: nil, action: nil)
     private let logPath = NSTextField(wrappingLabelWithString: DebugLog.fileURL.path)
-    private let clientPicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let serverHint = NSTextField(wrappingLabelWithString: "")
-    private let address = NSTextField()
-    private let port = NSTextField()
-    private let transport = NSSegmentedControl(labels: ["TCP", "UDP"], trackingMode: .selectOne, target: nil, action: nil)
+    private let profiles: ServerProfiles
+    private let profileTable = ProfileTable()
+    private var editor: ProfileEditor?
+    private var pendingProfile: ServerProfile?
     private let feedback = NSTextField(wrappingLabelWithString: "")
-    private let apply = NSButton(title: "Apply", target: nil, action: nil)
     private let readConfiguration: () -> VPNConfiguration?
     private let installedClients: () -> [VPNClient]
-    private let preferences: UserDefaults
     private var availableClients: [VPNClient] = []
     private var saved: VPNConfiguration?
-    private var draftClient: VPNClient?
-    private var isSaving = false
+    private var isSaving: Bool { pendingProfile != nil }
     private var operationBusy = false
     var onApply: ((VPNConfiguration) -> Void)?
 
@@ -116,8 +92,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         self.geoIP = geoIP
         self.readConfiguration = readConfiguration
         self.installedClients = installedClients
-        self.preferences = preferences
-        let window = SettingsPaneWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 354),
+        self.profiles = ServerProfiles(preferences: preferences, configuration: readConfiguration())
+        let window = SettingsPaneWindow(contentRect: NSRect(x: 0, y: 0, width: 596, height: 354),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "VPN Kill Switch Settings"
@@ -128,7 +104,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         toolbar.displayMode = .iconAndLabel
         window.toolbarStyle = .preference
         window.toolbar = toolbar
-        window.setContentSize(NSSize(width: 510, height: 354))
+        window.setContentSize(NSSize(width: 596, height: 354))
         window.center()
         window.setFrameAutosaveName("VPNKillSwitch.Settings")
         window.selectPane = { [weak self] index in self?.select(Tab.allCases[index]) }
@@ -147,7 +123,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
             self.onGeoIPChange?()
         }
         updateDatabaseControls()
-        window.defaultButtonCell = apply.cell as? NSButtonCell
+        window.defaultButtonCell = nil
         toolbar.selectedItemIdentifier = Tab.server.toolbarIdentifier
         tabs.delegate = self
         tabs.translatesAutoresizingMaskIntoConstraints = false
@@ -178,7 +154,6 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        if selected == .server { connectServerKeyViews() }
     }
 
     private func select(_ tab: Tab) {
@@ -217,27 +192,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         window?.toolbar?.selectedItemIdentifier = tab.toolbarIdentifier
         window?.initialFirstResponder = tabViewItem?.initialFirstResponder
         switch tab {
-        case .server:
-            connectServerKeyViews()
-            window?.defaultButtonCell = apply.cell as? NSButtonCell
+        case .server: window?.defaultButtonCell = nil
         case .exceptions: window?.defaultButtonCell = exceptions.apply.cell as? NSButtonCell
         case .geoIP: window?.defaultButtonCell = nil
         }
         guard window?.isVisible == true else { return }
         if tab == .exceptions { exceptions.refreshIfClean() }
         DebugLog.write("settings.tab selected=\(tab.rawValue)")
-    }
-
-    // AppKit rebuilds the key loop when the window opens or the tab view switches panes.
-    private func connectServerKeyViews() {
-        clientPicker.nextKeyView = address
-        address.nextKeyView = port
-        port.nextKeyView = transport
-        transport.nextKeyView = apply
-        apply.nextKeyView = debugLogging
-        debugLogging.nextKeyView = showLog
-        showLog.nextKeyView = logPath
-        logPath.nextKeyView = clientPicker
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -253,6 +214,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
     }
 
     func setBusy(_ busy: Bool) {
+        guard busy != operationBusy else { return }
         operationBusy = busy
         exceptions.setBusy(busy)
         updateControls()
@@ -260,119 +222,41 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
 
     func finish(_ result: Admin.Result, configuration: VPNConfiguration) {
         DebugLog.write("settings.apply.result client=\(configuration.client.rawValue) outcome=\(result.cancelled ? "cancelled" : result.ok ? "succeeded" : "failed")")
-        isSaving = false
-        if result.ok {
-            let applied = readConfiguration() ?? configuration
-            updateSavedConfiguration(applied)
-            if applied.endpoints[configuration.client] == configuration.peer {
-                updateStoredFields(for: configuration.client) { $0.draft = nil }
-            }
-            showClient(applied.client)
-            if FileManager.default.fileExists(atPath: "/Library/LaunchDaemons/local.shadowrocket-killswitch.plist") {
-                message("Saved \(applied.client.name) server \(applied.peer.label).")
-            } else if availableClients.contains(applied.client) {
-                message("Saved. Connect \(applied.client.name), then choose Install Kill Switch… in the menu bar.")
-            } else {
-                message("Saved. Install and connect \(applied.client.name), then choose Install Kill Switch… in the menu bar.")
-            }
+        let pending = pendingProfile
+        pendingProfile = nil
+        let actual = readConfiguration() ?? (result.ok ? configuration : saved)
+        if result.ok, let pending, pending.matches(actual) {
+            profiles.save(pending)
+            message("Active profile: " + pending.name)
+        } else if result.ok {
+            message("The applied server changed. Check the active profile.", error: true)
         } else {
-            message(result.cancelled ? "Changes canceled." : "Could not apply VPN settings.", error: !result.cancelled)
+            message(result.cancelled ? "Switch canceled." : "Could not apply VPN settings.", error: !result.cancelled)
         }
+        saved = actual
+        profiles.observe(saved)
         updateControls()
     }
 
-    func reloadIfClean() {
-        reloadIfClean(readConfiguration())
-    }
+    func reloadIfClean() { reloadIfClean(readConfiguration()) }
 
     func reloadIfClean(_ configuration: VPNConfiguration?) {
         guard !isSaving, configuration != saved else { return }
-        let keepEditingClient = window?.isVisible == true && draftIsModified
-        updateSavedConfiguration(configuration)
-        let client = keepEditingClient ? draftClient : initialClient
-        if client != draftClient || fields(for: client) != editorFields {
-            window?.makeFirstResponder(nil)
-            showClient(client)
-        } else {
-            updateControls()
-        }
+        saved = configuration
+        profiles.observe(saved)
+        message("")
+        updateControls()
     }
 
-    private var initialClient: VPNClient? {
-        saved?.client ?? (availableClients.count == 1 ? availableClients.first : nil)
-    }
-
-    private var draftIsModified: Bool {
-        draftClient != initialClient || draftClient.flatMap { storedFields(for: $0).draft } != nil
+    func unappliedDraftServer(for client: VPNClient) -> String? {
+        guard let editor, let saved, saved.client == client, editor.editsActiveEndpoint else { return nil }
+        return saved.peer.label
     }
 
     private func loadSavedConfiguration() {
         availableClients = installedClients()
-        updateSavedConfiguration(readConfiguration())
-        showClient(initialClient)
-        let server = tabs.tabViewItem(at: 0)
-        server.initialFirstResponder = draftClient == nil ? clientPicker : address
-        window?.initialFirstResponder = tabs.selectedTabViewItem?.initialFirstResponder
-    }
-
-    private func updateSavedConfiguration(_ configuration: VPNConfiguration?) {
-        saved = configuration
-        // Older uninstallers may have cleared the root configuration. Keep the last known VPN server for each client.
-        for (client, peer) in configuration?.endpoints ?? [:] {
-            let applied = ServerFields(address: peer.address, port: String(peer.port), transport: peer.transport)
-            updateStoredFields(for: client) {
-                $0.applied = applied
-                if $0.draft == applied { $0.draft = nil }
-            }
-        }
-    }
-
-    /// The applied VPN server label when `client` has an unapplied draft in Settings, else nil.
-    func unappliedDraftServer(for client: VPNClient) -> String? {
-        let stored = storedFields(for: client)
-        let applied = readConfiguration()?.endpoints[client] ?? stored.applied?.peer
-        return stored.draft == nil ? nil : applied?.label
-    }
-
-    private func fields(for client: VPNClient?) -> ServerFields {
-        client.map { storedFields(for: $0).fields } ?? ServerFields()
-    }
-
-    private func fieldsKey(for client: VPNClient) -> String {
-        "vpnServerFields." + client.rawValue
-    }
-
-    private func storedFields(for client: VPNClient) -> StoredServerFields {
-        guard let data = preferences.data(forKey: fieldsKey(for: client)),
-              let stored = try? PropertyListDecoder().decode(StoredServerFields.self, from: data)
-        else { return StoredServerFields() }
-        return stored
-    }
-
-    private func updateStoredFields(for client: VPNClient, _ update: (inout StoredServerFields) -> Void) {
-        let previous = storedFields(for: client)
-        var updated = previous
-        update(&updated)
-        guard updated != previous, let data = try? PropertyListEncoder().encode(updated) else { return }
-        preferences.set(data, forKey: fieldsKey(for: client))
-    }
-
-    private func showClient(_ client: VPNClient?) {
-        draftClient = client
-        clientPicker.selectItem(withTitle: client?.name ?? Self.chooseClientTitle)
-        let fields = fields(for: client)
-        address.stringValue = fields.address
-        port.stringValue = fields.port
-        transport.selectedSegment = fields.transport.segment
-        if let client {
-            let hint = "Use this IPv4 address in \(client.name) to reconnect without DNS. Keep any TLS SNI or Host value."
-            serverHint.stringValue = availableClients.contains(client) ? hint : "Install \(client.name) to enable protection. " + hint
-        } else {
-            serverHint.stringValue = availableClients.isEmpty
-                ? "Install Shadowrocket or Happ Plus to use VPN Kill Switch."
-                : "Choose the VPN client you want to protect."
-        }
-        message("")
+        saved = readConfiguration()
+        profiles.observe(saved)
         updateControls()
     }
 
@@ -386,62 +270,77 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
 
     private func serverView() -> NSView {
         let view = NSView()
-        serverHint.textColor = .secondaryLabelColor
-        serverHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        clientPicker.addItems(withTitles: [Self.chooseClientTitle] + VPNClient.allCases.map(\.name))
-        clientPicker.autoenablesItems = false
-        clientPicker.item(at: 0)?.isEnabled = false
-        clientPicker.setAccessibilityLabel("VPN client")
-        clientPicker.target = self
-        clientPicker.action = #selector(chooseClient)
-        address.placeholderString = "IPv4 address"
-        port.placeholderString = "1–65535"
-        address.delegate = self
-        port.delegate = self
-        address.setAccessibilityLabel("Server IPv4 address")
-        port.setAccessibilityLabel("Server port")
-        transport.setAccessibilityLabel("Transport")
-        transport.target = self
-        transport.action = #selector(chooseTransport)
-        let grid = NSGridView(views: [
-            [NSTextField(labelWithString: "VPN client"), clientPicker],
-            [NSTextField(labelWithString: "IPv4 address"), address],
-            [NSGridCell.emptyContentView, serverHint],
-            [NSTextField(labelWithString: "Port"), port],
-            [NSTextField(labelWithString: "Transport"), transport]
-        ])
-        grid.column(at: 0).xPlacement = .trailing
-        grid.column(at: 1).xPlacement = .leading
-        grid.columnSpacing = 14
-        grid.rowSpacing = 10
-        grid.rowAlignment = .firstBaseline
-        let addressWidth: CGFloat = 320
-        serverHint.preferredMaxLayoutWidth = addressWidth
-        NSLayoutConstraint.activate([
-            address.widthAnchor.constraint(equalToConstant: addressWidth),
-            clientPicker.widthAnchor.constraint(equalTo: address.widthAnchor),
-            serverHint.widthAnchor.constraint(equalTo: address.widthAnchor),
-            port.widthAnchor.constraint(equalToConstant: 80)
-        ])
-        apply.target = self
-        apply.action = #selector(submit)
-        feedback.isSelectable = true
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(grid)
-        NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: view.topAnchor, constant: 16),
-            grid.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
-        ])
+        profileTable.activate = { [weak self] in self?.activate($0) }
+        profileTable.edit = { [weak self] in self?.openEditor($0) }
         let diagnostics = diagnosticsView()
-        diagnostics.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(diagnostics)
+        feedback.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        feedback.maximumNumberOfLines = 2
+        for child in [profileTable, diagnostics, feedback] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+        }
         NSLayoutConstraint.activate([
-            diagnostics.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 18),
-            diagnostics.leadingAnchor.constraint(equalTo: grid.leadingAnchor),
-            diagnostics.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+            profileTable.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            profileTable.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+            profileTable.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            diagnostics.topAnchor.constraint(equalTo: profileTable.bottomAnchor, constant: 12),
+            diagnostics.leadingAnchor.constraint(equalTo: profileTable.leadingAnchor),
+            diagnostics.trailingAnchor.constraint(equalTo: profileTable.trailingAnchor),
+            feedback.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor),
+            feedback.trailingAnchor.constraint(equalTo: diagnostics.trailingAnchor),
+            feedback.topAnchor.constraint(equalTo: diagnostics.bottomAnchor, constant: 4),
+            feedback.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4)
         ])
-        addActionRow(to: view, below: diagnostics, status: feedback, button: apply)
         return view
+    }
+
+    private func openEditor(_ original: ServerProfile?) {
+        guard let window, editor == nil, !operationBusy, !isSaving else { return }
+        let wasActive = original?.matches(saved) == true
+        let initialClient = saved?.client ?? (availableClients.count == 1 ? availableClients.first : nil)
+        let editor = ProfileEditor(profile: original, active: wasActive, initialClient: initialClient) { [weak self] candidate in
+            self?.profiles.rows.contains {
+                $0.id != candidate.id && $0.client == candidate.client && $0.fields.peer == candidate.fields.peer
+            } ?? false
+        }
+        self.editor = editor
+        editor.alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.editor = nil
+            guard !self.operationBusy, !self.isSaving else {
+                self.message("Another operation is in progress. Reopen the profile when it finishes.", error: true)
+                return
+            }
+            self.reloadIfClean()
+            let active = original?.matches(self.saved) == true
+            guard active == wasActive else {
+                self.message("The active profile changed. Open the editor again.", error: true)
+                return
+            }
+            if response == .alertThirdButtonReturn, let original, !active {
+                self.profiles.remove(original.id)
+                self.message("")
+            } else if response == .alertFirstButtonReturn, let candidate = editor.value {
+                editor.update()
+                guard editor.alert.buttons[0].isEnabled else { return }
+                if active && !candidate.matches(self.saved) {
+                    self.activate(candidate)
+                    return
+                }
+                self.profiles.save(candidate)
+                self.message(active ? "Profile saved." : "Profile saved. Select its Active button to use it.")
+            }
+            self.updateControls()
+        }
+    }
+
+    private func activate(_ profile: ServerProfile) {
+        guard !operationBusy, !isSaving, let onApply, let peer = profile.fields.peer,
+              !profile.matches(saved) else { return }
+        pendingProfile = profile
+        message("Applying " + profile.name + "…")
+        updateControls()
+        onApply(VPNConfiguration(client: profile.client, peer: peer, preserving: saved))
     }
 
     static func positionActionButton(_ button: NSButton, in pane: NSView) {
@@ -609,8 +508,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
     }
 
     private func diagnosticsView() -> NSView {
-        let title = NSTextField(labelWithString: "Diagnostics")
-        title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        let heading = NSButton(title: "Diagnostics", target: self, action: #selector(toggleDiagnostics(_:)))
+        heading.setButtonType(.pushOnPushOff)
+        heading.isBordered = false
+        heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        heading.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        heading.imagePosition = .imageLeading
+        heading.setAccessibilityLabel("Diagnostics")
         debugLogging.target = self
         debugLogging.action = #selector(changeDebugLogging)
         debugLogging.toolTip = "Record diagnostic events locally."
@@ -629,12 +533,22 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         logPath.lineBreakMode = .byCharWrapping
         logPath.isSelectable = true
         logPath.setAccessibilityLabel("Debug log path")
-        let stack = NSStackView(views: [title, row, logPath])
+        diagnosticsDetails.orientation = .vertical
+        diagnosticsDetails.alignment = .leading
+        diagnosticsDetails.spacing = 5
+        diagnosticsDetails.addArrangedSubview(row)
+        diagnosticsDetails.addArrangedSubview(logPath)
+        diagnosticsDetails.isHidden = true
+        let stack = NSStackView(views: [heading, diagnosticsDetails])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 5
-        logPath.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         return stack
+    }
+
+    @objc private func toggleDiagnostics(_ sender: NSButton) {
+        diagnosticsDetails.isHidden = sender.state != .on
+        sender.image = NSImage(systemSymbolName: diagnosticsDetails.isHidden ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
     }
 
     @objc private func changeDebugLogging() {
@@ -653,18 +567,6 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         NSWorkspace.shared.activateFileViewerSelecting([DebugLog.fileURL])
     }
 
-    private var editorFields: ServerFields {
-        ServerFields(address: address.currentEditor()?.string ?? address.stringValue,
-                     port: port.currentEditor()?.string ?? port.stringValue,
-                     transport: Transport(segment: transport.selectedSegment))
-    }
-
-    private func saveDraft(for client: VPNClient, fields: ServerFields) {
-        updateStoredFields(for: client) {
-            $0.draft = fields == ($0.applied ?? ServerFields()) ? nil : fields
-        }
-    }
-
     private func message(_ text: String, error: Bool = false) {
         feedback.stringValue = text
         feedback.toolTip = text.isEmpty ? nil : text
@@ -675,69 +577,13 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         if notification.object as? NSTextField === databaseURL {
             editedDatabaseURL = true
             updateDatabaseControls()
-        } else { edited() }
-    }
-    private func edited() {
-        if let draftClient { saveDraft(for: draftClient, fields: editorFields) }
-        message("")
-        updateControls()
-    }
-
-    @objc private func chooseTransport() {
-        DebugLog.write("settings.transport selected=\(Transport(segment: transport.selectedSegment).rawValue)")
-        edited()
-    }
-
-    @objc private func chooseClient() {
-        guard !operationBusy, !isSaving,
-              let client = VPNClient.allCases.first(where: { $0.name == clientPicker.titleOfSelectedItem }),
-              client != draftClient else { return }
-        DebugLog.write("settings.client selected=\(client.rawValue)")
-        window?.makeFirstResponder(nil)
-        showClient(client)
-        window?.makeFirstResponder(address)
+        }
     }
 
     private func updateControls() {
-        let enabled = !operationBusy && !isSaving
-        clientPicker.isEnabled = enabled
-        let editing = enabled && draftClient != nil
-        address.isEnabled = editing
-        port.isEnabled = editing
-        transport.isEnabled = editing
-        apply.isEnabled = editing && (draftClient != saved?.client || editorFields.peer != saved?.peer)
+        profileTable.show(profiles.rows, saved: saved, busy: operationBusy || isSaving)
     }
 
-    @objc private func submit() {
-        DebugLog.write("settings.apply.selected client=\(draftClient?.rawValue ?? "none")")
-        guard !operationBusy, !isSaving else {
-            DebugLog.write("settings.apply.skipped reason=busy")
-            return
-        }
-        guard let client = draftClient else {
-            DebugLog.write("settings.apply.skipped reason=client-unselected")
-            return
-        }
-        let fields = editorFields
-        saveDraft(for: client, fields: fields)
-        guard let peer = fields.peer else {
-            DebugLog.write("settings.apply.skipped reason=invalid-endpoint")
-            message("Enter an IPv4 address and a port from 1 to 65535.", error: true)
-            return
-        }
-        guard client != saved?.client || peer != saved?.peer else {
-            DebugLog.write("settings.apply.skipped reason=no-changes")
-            return
-        }
-        guard let onApply else {
-            DebugLog.write("settings.apply.skipped reason=handler-unavailable")
-            return
-        }
-        isSaving = true
-        message("Applying…")
-        updateControls()
-        onApply(VPNConfiguration(client: client, peer: peer, preserving: saved))
-    }
 }
 
 enum AboutPanel {
