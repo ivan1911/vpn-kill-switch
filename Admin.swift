@@ -191,11 +191,11 @@ enum Admin {
             } else if lines.contains(where: { $0.hasPrefix("Another firewall operation is in progress.") }) {
                 explanation = "Another firewall operation is in progress. Wait for it to finish and try again."
             } else if kind == .apply, lines.contains("PF is inactive. Check protection and retry Apply.") {
-                explanation = "PF is inactive. Check Protection in the menu bar and restore protection before trying Apply again."
+                explanation = "PF is inactive. Check Protection in the menu bar and restore protection before selecting the profile again."
             } else if kind == .apply, lines.contains("PF stopped during Apply.") {
-                explanation = "PF stopped during Apply. Check Protection in the menu bar and restore protection before trying Apply again."
+                explanation = "PF stopped during Apply. Check Protection in the menu bar and restore protection before selecting the profile again."
             } else if kind == .apply, lines.contains("The installed guard is recovering. Check protection and retry Apply.") {
-                explanation = "The installed service is recovering. Check Protection in the menu bar and wait for recovery before trying Apply again."
+                explanation = "The installed service is recovering. Check Protection in the menu bar and wait for recovery before selecting the profile again."
             } else if kind == .apply, lines.contains(where: { $0.hasPrefix("The installed VPN service is incomplete.") }) {
                 explanation = "The installed VPN service is incomplete. Reinstall the kill switch before applying settings."
             } else if kind == .apply, lines.contains(where: { $0.hasPrefix("The installed VPN service is inactive.") }) {
@@ -211,7 +211,7 @@ enum Admin {
                 case .remove:
                     explanation = "The installer could not finish removing the firewall service or rules. Retry removal."
                 case .apply:
-                    explanation = "The firewall could not save or activate the VPN configuration. Open Settings, check the server and try Apply again."
+                    explanation = "The firewall could not save or activate the VPN configuration. Open Settings, check the server and select its Active button again."
                 case .exceptions:
                     explanation = "The firewall could not save or activate the edited list. Open Settings, check the entries and try Apply again."
                 case .readExceptions:

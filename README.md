@@ -13,10 +13,10 @@ The release uses an ad hoc signature. If macOS says it cannot verify the develop
 ## Set up your VPN
 
 1. Open the server profile you use in **Shadowrocket** or **Happ Plus**. Find the VPN server’s **IPv4 address, port and transport** (TCP or UDP). If the profile uses a hostname, get the numeric IPv4 address from your provider and use it in the client too. Keep the original TLS SNI or Host value.
-2. In the VPN Kill Switch menu, open **Settings… → VPN Server**. Choose your client, enter those same values and click **Apply**. The screenshot shows an example server.
+2. In the VPN Kill Switch menu, open **Settings… → VPN Server**. Click **Add Profile…**, name the profile, choose your client, enter those same values and click **Save**. Select the circle in the **Active** column and approve the change. You can save several profiles and switch between them here. Select the corresponding server in your VPN client as well.
 3. In Shadowrocket, set **Global Routing → Proxy**. Connect your chosen VPN client, open the VPN Kill Switch menu and choose **Install Kill Switch…**. Approve the prompt. When the menu reads **Protection: On**, traffic can use the VPN tunnel.
 
-![VPN Server settings with a sample Happ Plus server, TCP selected and the Apply button ready.](docs/screenshots/vpn-server.png)
+![VPN Server settings with three saved profiles and Amsterdam active.](docs/screenshots/vpn-server.png)
 
 [View in dark mode](docs/screenshots/vpn-server-dark.png)
 

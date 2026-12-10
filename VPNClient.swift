@@ -2,7 +2,7 @@ import AppKit
 
 // The only Swift list of supported clients. Guard/config.sh keeps the matching
 // client_table; Tests/clients.sh fails when the two disagree.
-enum VPNClient: String, CaseIterable {
+enum VPNClient: String, CaseIterable, Codable {
     case shadowrocket
     case happPlus = "happ-plus"
 

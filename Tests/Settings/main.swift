@@ -62,12 +62,10 @@ func selectPaneWithKeyboard(_ index: Int) {
     precondition(tabs.selectedTabViewItem?.label == expectedPanes[index])
 }
 let controls = descendants(tabs.tabViewItems[0].view!)
-let fields = controls.compactMap { $0 as? NSTextField }.filter { $0.isEditable }
-let address = fields.first { $0.placeholderString == "IPv4 address" }!
-let port = fields.first { $0.placeholderString == "1–65535" }!
-let apply = controls.compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!
-let picker = controls.compactMap { $0 as? NSPopUpButton }.first!
-let transport = controls.compactMap { $0 as? NSSegmentedControl }.first!
+let profileTable = controls.compactMap { $0 as? ProfileTable }.first!
+let disclosure = controls.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Diagnostics" }!
+disclosure.performClick(nil)
+content.layoutSubtreeIfNeeded()
 let logging = controls.compactMap { $0 as? NSButton }.first { $0.title == "Debug Logging" }!
 let showLog = controls.compactMap { $0 as? NSButton }.first { $0.title == "Show in Finder" }!
 let logPath = controls.compactMap { $0 as? NSTextField }.first { $0.stringValue == DebugLog.fileURL.path }!
@@ -87,19 +85,8 @@ pathPasteboard.clearContents()
 precondition(pathEditor.writeSelection(to: pathPasteboard, types: pathEditor.writablePasteboardTypes))
 precondition(pathPasteboard.string(forType: .string) == "debug.log")
 pathPasteboard.releaseGlobally()
-func verifyServerKeyOrder() {
-    let serverKeyOrder: [NSView] = [picker, address, port, transport, apply, logging, showLog, logPath, picker]
-    for (current, next) in zip(serverKeyOrder, serverKeyOrder.dropFirst()) {
-        precondition(current.nextKeyView === next, "Unexpected key link from \(current) to \(String(describing: current.nextKeyView)); expected \(next).")
-    }
-}
-verifyServerKeyOrder()
-let serverApplyFrame = alignmentFrame(apply)
+disclosure.performClick(nil)
 selectPaneWithKeyboard(1)
-content.layoutSubtreeIfNeeded()
-let exceptionsApplyFrame = alignmentFrame(settings.exceptions.apply)
-precondition(exceptionsApplyFrame == serverApplyFrame,
-             "Apply moved from \(serverApplyFrame) to \(exceptionsApplyFrame) when switching panes.")
 selectPaneWithKeyboard(0)
 selectPaneWithKeyboard(2)
 precondition(window.defaultButtonCell == nil)
@@ -187,72 +174,9 @@ if CommandLine.arguments.count >= 2 {
 }
 precondition(!download.isHiddenOrHasHiddenAncestor && download.isEnabled && reload?.isEnabled == true && source.isEnabled)
 
-let downloadFrame = download.convert(download.bounds, to: content)
 settings.present(tab: .server)
 content.layoutSubtreeIfNeeded()
-let applyFrame = apply.convert(apply.bounds, to: content)
-precondition(abs(applyFrame.width - apply.intrinsicContentSize.width) < 1)
-precondition(abs(downloadFrame.width - download.intrinsicContentSize.width) < 1)
-precondition(abs(applyFrame.maxX - downloadFrame.maxX) < 1 && abs(applyFrame.minY - downloadFrame.minY) < 1)
-let serverLabels = controls.compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
-let serverRows: [(String, NSControl)] = [
-    ("VPN client", picker), ("IPv4 address", address), ("Port", port), ("Transport", transport)
-]
-func baseline(_ view: NSView) -> CGFloat {
-    let offset = view.firstBaselineOffsetFromTop
-    let y = view.isFlipped ? offset : view.bounds.height - offset
-    return view.convert(NSPoint(x: 0, y: y), to: content).y
-}
-for (title, control) in serverRows {
-    let label = serverLabels.first { $0.stringValue == title }!
-    precondition(abs(baseline(label) - baseline(control)) < 1, "\(title) should share its control's baseline.")
-}
-precondition(abs(alignmentFrame(picker).maxX - alignmentFrame(address).maxX) < 1)
-precondition(abs(alignmentFrame(port).width - 80) < 1)
-let addressHint = serverLabels.first { $0.stringValue.contains("TLS SNI or Host") }!
-precondition(abs(alignmentFrame(addressHint).minX - alignmentFrame(address).minX) < 1)
-precondition(alignmentFrame(addressHint).maxY < alignmentFrame(address).minY)
-precondition(alignmentFrame(addressHint).minY > alignmentFrame(port).maxY)
-precondition(addressHint.textColor == .secondaryLabelColor)
-verifyServerKeyOrder()
-precondition(picker.titleOfSelectedItem == "Happ Plus")
-precondition(address.stringValue.isEmpty && port.stringValue.isEmpty)
-precondition(controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("TLS SNI or Host") })
-var saves = 0
-settings.onApply = { configuration in
-    precondition(configuration.client == .happPlus)
-    precondition(configuration.peer.address == "198.51.100.123" && configuration.peer.port == 8443)
-    saves += 1
-    savedConfiguration = configuration
-    settings.finish(Admin.Result(ok: true, cancelled: false, message: ""), configuration: configuration)
-}
-func edit(_ field: NSTextField, _ text: String) {
-    field.stringValue = text
-    settings.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
-}
-
-edit(address, "bad")
-apply.performClick(nil)
-precondition(saves == 0)
-precondition(controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("Enter an IPv4 address") })
-edit(address, "198.51.100.123")
-edit(port, "8443")
-selectPane(2)
-selectPane(0)
-precondition(window.defaultButtonCell === apply.cell)
-precondition(address.stringValue == "198.51.100.123" && port.stringValue == "8443")
-settings.setBusy(true)
-precondition(!apply.isEnabled)
-settings.setBusy(false)
-apply.performClick(nil)
-precondition(saves == 1 && !apply.isEnabled)
-settings.present()
-precondition(settings.window === window)
-window.performClose(nil)
-settings.present()
-precondition(settings.window === window && settings.window!.isVisible)
-precondition(picker.titleOfSelectedItem == "Happ Plus" && address.stringValue == "198.51.100.123")
-
+precondition(profileTable.table.numberOfRows == 0)
 let shadowrocketRule = "pass out quick inet proto tcp from any to 203.0.113.7 port 443 flags any no state"
 let happPlusRule = "pass out quick inet proto udp from any to 198.51.100.123 port 8443 no state"
 let legacy = VPNConfiguration(rules: shadowrocketRule)!
@@ -278,161 +202,95 @@ precondition(VPNConfiguration(rules: shadowrocketRule + "\n#\tclient shadowrocke
 precondition(VPNConfiguration(rules: shadowrocketRule + "\n# endpoint") == nil)
 precondition(Peer(address: "203.0.113.7\0.example", port: "443", transport: "tcp") == nil)
 
-func serverControls(_ controller: SettingsWindow) -> [NSView] {
-    let tabs = descendants(controller.window!.contentView!).compactMap { $0 as? NSTabView }.first!
-    return descendants(tabs.tabViewItems[0].view!)
+func rowButton(_ row: Int, _ column: Int) -> NSButton {
+    let cell = profileTable.table.view(atColumn: column, row: row, makeIfNecessary: true)!
+    return descendants(cell).compactMap { $0 as? NSButton }.first!
 }
 
-let supportedClients = VPNClient.allCases
-for installed in [[], [.shadowrocket], supportedClients] {
-    let fresh = SettingsWindow(readConfiguration: { nil }, installedClients: { installed }, preferences: legacyPreferences)
-    let server = serverControls(fresh)
-    let picker = server.compactMap { $0 as? NSPopUpButton }.first!
-    let apply = server.compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!
-    precondition(picker.itemTitles.contains("Shadowrocket") && picker.itemTitles.contains("Happ Plus"))
-    precondition(picker.titleOfSelectedItem == (installed.count == 1 ? "Shadowrocket" : "Choose a VPN client"))
-    precondition(apply.isEnabled == (installed.count == 1))
-    if installed.isEmpty {
-        precondition(server.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("Install Shadowrocket or Happ Plus") })
+func waitForSheetToClose() {
+    let deadline = Date().addingTimeInterval(3)
+    repeat {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    } while window.attachedSheet != nil && Date() < deadline
+    precondition(window.attachedSheet == nil)
+}
+
+func editProfile(row: Int? = nil, name: String, ip: String, port: String, transport: Int = 0, save: Bool = true) {
+    (row.map { rowButton($0, 4) } ?? profileTable.add).performClick(nil)
+    let sheet = window.attachedSheet!
+    let views = descendants(sheet.contentView!)
+    let fields = views.compactMap { $0 as? NSTextField }.filter { $0.isEditable }
+    for (placeholder, text) in [("Profile name", name), ("IPv4 address", ip), ("1–65535", port)] {
+        let field = fields.first { $0.placeholderString == placeholder }!
+        field.stringValue = text
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
     }
+    let segment = views.compactMap { $0 as? NSSegmentedControl }.first!
+    segment.selectedSegment = transport
+    _ = segment.sendAction(segment.action, to: segment.target)
+    let buttons = views.compactMap { $0 as? NSButton }
+    let commit = buttons.first { $0.title == "Save" || $0.title == "Save and Apply" }!
+    precondition(commit.isEnabled == save)
+    (save ? commit : buttons.first { $0.title == "Cancel" }!).performClick(nil)
+    waitForSheetToClose()
 }
 
-var stored = legacy
-let upgraded = SettingsWindow(readConfiguration: { stored }, installedClients: { supportedClients }, preferences: legacyPreferences)
-upgraded.present(tab: .server)
-let upgradedControls = serverControls(upgraded)
-let upgradedPicker = upgradedControls.compactMap { $0 as? NSPopUpButton }.first!
-let upgradedFields = upgradedControls.compactMap { $0 as? NSTextField }.filter { $0.isEditable }
-let upgradedAddress = upgradedFields.first { $0.placeholderString == "IPv4 address" }!
-let upgradedPort = upgradedFields.first { $0.placeholderString == "1–65535" }!
-let upgradedTransport = upgradedControls.compactMap { $0 as? NSSegmentedControl }.first!
-let upgradedApply = upgradedControls.compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!
-func selectClient(_ client: VPNClient, using picker: NSPopUpButton = upgradedPicker) {
-    picker.selectItem(withTitle: client.name)
-    precondition(picker.sendAction(picker.action, to: picker.target))
+editProfile(name: "Invalid", ip: "127.0.0.1", port: "443", save: false)
+editProfile(name: "Amsterdam", ip: "203.0.113.10", port: "443")
+editProfile(name: "Duplicate", ip: "203.0.113.10", port: "443", save: false)
+editProfile(name: "Frankfurt", ip: "198.51.100.20", port: "8443")
+editProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: 1)
+precondition(profileTable.table.numberOfRows == 3 && savedConfiguration == nil)
+var pending: VPNConfiguration?
+settings.onApply = { pending = $0 }
+func finishSwitch(ok: Bool, cancelled: Bool = false) {
+    let request = pending!
+    if ok { savedConfiguration = request }
+    settings.finish(Admin.Result(ok: ok, cancelled: cancelled, message: ""), configuration: request)
+    pending = nil
 }
-precondition(upgradedPicker.titleOfSelectedItem == "Shadowrocket" && upgradedAddress.stringValue == "203.0.113.7")
-upgradedPort.stringValue = "44 "
-upgraded.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: upgradedPort))
-selectClient(.happPlus)
-precondition(upgradedAddress.stringValue.isEmpty && upgradedPort.stringValue.isEmpty)
-let editor = upgradedAddress.currentEditor() as! NSTextView
-editor.insertText("unsaved", replacementRange: editor.selectedRange())
-upgradedPort.stringValue = "84"
-upgraded.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: upgradedPort))
-upgradedTransport.selectedSegment = 1
-precondition(upgradedTransport.sendAction(upgradedTransport.action, to: upgradedTransport.target))
-upgraded.reloadIfClean()
-precondition(editor.string == "unsaved" && stored == legacy)
-selectClient(.shadowrocket)
-precondition(upgradedAddress.stringValue == "203.0.113.7" && upgradedPort.stringValue == "44 ")
-precondition(upgradedTransport.selectedSegment == 0)
-upgraded.window!.performClose(nil)
-upgraded.present(tab: .server)
-precondition(upgradedPicker.titleOfSelectedItem == "Shadowrocket" && upgradedAddress.stringValue == "203.0.113.7")
-precondition(upgradedPort.stringValue == "44 ")
-upgradedPort.stringValue = "443"
-upgraded.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: upgradedPort))
-
-selectClient(.happPlus)
-precondition(upgradedAddress.stringValue == "unsaved", "Closing settings must preserve the Happ Plus draft.")
-precondition(upgradedPort.stringValue == "84" && upgradedTransport.selectedSegment == 1)
-upgradedAddress.stringValue = "198.51.100.123"
-upgradedPort.stringValue = "8443 "
-var cancel = true
-var shouldFail = false
-var expectedClient = VPNClient.happPlus
-upgraded.onApply = { configuration in
-    precondition(configuration.client == expectedClient)
-    precondition(configuration.endpoints[.shadowrocket] == legacy.peer)
-    precondition(configuration.endpoints[.happPlus] == bothConfigured.peer)
-    let ok = !cancel && !shouldFail
-    if ok { stored = configuration }
-    upgraded.finish(Admin.Result(ok: ok, cancelled: cancel, message: shouldFail ? "Could not update firewall." : ""), configuration: configuration)
+rowButton(0, 0).performClick(nil)
+precondition(!profileTable.add.isEnabled && rowButton(0, 0).state == .off)
+finishSwitch(ok: true)
+precondition(rowButton(0, 0).state == .on)
+for cancelled in [true, false] {
+    rowButton(1, 0).performClick(nil)
+    finishSwitch(ok: false, cancelled: cancelled)
+    precondition(rowButton(0, 0).state == .on && rowButton(1, 0).state == .off)
 }
-upgradedApply.performClick(nil)
-precondition(stored == legacy && upgradedApply.isEnabled && upgradedAddress.stringValue == "198.51.100.123")
-precondition(upgradedControls.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Changes canceled." })
-cancel = false
-shouldFail = true
-upgradedApply.performClick(nil)
-precondition(stored == legacy && upgradedApply.isEnabled)
-precondition(upgradedControls.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Could not apply VPN settings." })
-shouldFail = false
-upgradedApply.performClick(nil)
-precondition(stored == bothConfigured && !upgradedApply.isEnabled)
-precondition(upgradedPort.stringValue == "8443")
-selectClient(.shadowrocket)
-precondition(upgradedAddress.stringValue == "203.0.113.7" && upgradedPort.stringValue == "443")
-precondition(upgradedTransport.selectedSegment == 0 && upgradedApply.isEnabled)
-expectedClient = .shadowrocket
-upgradedApply.performClick(nil)
-selectClient(.happPlus)
-precondition(upgradedAddress.stringValue == "198.51.100.123" && upgradedPort.stringValue == "8443")
-precondition(upgradedTransport.selectedSegment == 1)
-upgraded.close()
-
-func verifyCachedEndpoints() {
-    let cacheSuite = suite + ".cache"
-    let cachePreferences = UserDefaults(suiteName: cacheSuite)!
-    defer { cachePreferences.removePersistentDomain(forName: cacheSuite) }
-    var applied: VPNConfiguration? = bothConfigured
-    let startup = SettingsWindow(readConfiguration: { applied }, installedClients: { supportedClients },
-                                 preferences: cachePreferences)
-    precondition(!startup.window!.isVisible)
-    applied = nil
-    startup.reloadIfClean()
-    let relaunched = SettingsWindow(readConfiguration: { applied }, installedClients: { supportedClients },
-                                    preferences: UserDefaults(suiteName: cacheSuite)!)
-    let controls = serverControls(relaunched)
-    let picker = controls.compactMap { $0 as? NSPopUpButton }.first!
-    let address = controls.compactMap { $0 as? NSTextField }.first { $0.placeholderString == "IPv4 address" }!
-    let port = controls.compactMap { $0 as? NSTextField }.first { $0.placeholderString == "1–65535" }!
-    let transport = controls.compactMap { $0 as? NSSegmentedControl }.first!
-    precondition(picker.titleOfSelectedItem == "Choose a VPN client")
-    selectClient(.shadowrocket, using: picker)
-    precondition(address.stringValue == "203.0.113.7" && port.stringValue == "443" && transport.selectedSegment == 0)
-    selectClient(.happPlus, using: picker)
-    precondition(address.stringValue == "198.51.100.123" && port.stringValue == "8443" && transport.selectedSegment == 1)
-
-    applied = bothConfigured
-    relaunched.present(tab: .server)
-    selectClient(.shadowrocket, using: picker)
-    address.stringValue = ""
-    relaunched.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
-    precondition(relaunched.unappliedDraftServer(for: .shadowrocket) == "203.0.113.7:443/TCP",
-                 "A draft must be reported with the applied VPN server.")
-    precondition(relaunched.unappliedDraftServer(for: .happPlus) == nil, "A client without a draft reports none.")
-    address.stringValue = "203.0.113.7"
-    relaunched.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
-    precondition(relaunched.unappliedDraftServer(for: .shadowrocket) == nil, "A draft equal to the applied server is no draft.")
-    address.stringValue = ""
-    relaunched.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
-    let newSR = Peer(address: "203.0.113.99", port: "9443", transport: "udp")!
-    let newHP = Peer(address: "198.51.100.99", port: "443", transport: "tcp")!
-    let updatedSR = VPNConfiguration(client: .shadowrocket, peer: newSR, preserving: bothConfigured)
-    applied = VPNConfiguration(client: .happPlus, peer: newHP, preserving: updatedSR)
-    relaunched.reloadIfClean(applied)
-    precondition(picker.titleOfSelectedItem == "Shadowrocket" && address.stringValue.isEmpty && port.stringValue == "443")
-    selectClient(.happPlus, using: picker)
-    precondition(address.stringValue == "198.51.100.99" && port.stringValue == "443" && transport.selectedSegment == 0)
-    // Removal now leaves the applied configuration available to a fresh app.
-    relaunched.reloadIfClean()
-    let reopened = SettingsWindow(readConfiguration: { applied }, installedClients: { supportedClients },
-                                  preferences: UserDefaults(suiteName: cacheSuite)!)
-    let reopenedControls = serverControls(reopened)
-    let reopenedPicker = reopenedControls.compactMap { $0 as? NSPopUpButton }.first!
-    let reopenedAddress = reopenedControls.compactMap { $0 as? NSTextField }.first { $0.placeholderString == "IPv4 address" }!
-    precondition(reopenedPicker.titleOfSelectedItem == "Happ Plus" && reopenedAddress.stringValue == "198.51.100.99")
-    precondition(!reopenedControls.compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!.isEnabled)
-    selectClient(.shadowrocket, using: reopenedPicker)
-    precondition(reopenedAddress.stringValue.isEmpty, "An intentionally empty draft survives removal and relaunch.")
-    selectClient(.happPlus, using: reopenedPicker)
-    precondition(reopenedAddress.stringValue == "198.51.100.99")
-    relaunched.close()
-}
-verifyCachedEndpoints()
-
+rowButton(1, 0).performClick(nil)
+finishSwitch(ok: true)
+precondition(rowButton(0, 0).state == .off && rowButton(1, 0).state == .on)
+editProfile(row: 1, name: "Frankfurt", ip: "198.51.100.21", port: "8443")
+precondition(pending?.peer.address == "198.51.100.21")
+finishSwitch(ok: false)
+precondition(rowButton(1, 0).state == .on && profileTable.table.numberOfRows == 3)
+rowButton(0, 0).performClick(nil)
+finishSwitch(ok: true)
+let persisted = ServerProfiles(preferences: preferences, configuration: nil)
+precondition(persisted.rows.map(\.name) == ["Amsterdam", "Frankfurt", "Helsinki"])
+precondition(persisted.rows[1].fields.address == "198.51.100.20")
+let legacyDraft = ["draft": ["address": "198.51.100.1", "port": "8080", "transport": "tcp"]]
+legacyPreferences.set(try PropertyListSerialization.data(fromPropertyList: legacyDraft, format: .binary, options: 0),
+                      forKey: "vpnServerFields.happ-plus")
+let migrated = ServerProfiles(preferences: legacyPreferences, configuration: bothConfigured)
+precondition(migrated.rows.count == 3 && migrated.rows.filter { $0.matches(bothConfigured) }.count == 1)
+let old = migrated.rows.first { $0.matches(legacy) }!
+migrated.remove(old.id)
+precondition(ServerProfiles(preferences: legacyPreferences, configuration: bothConfigured).rows.count == 2)
+savedConfiguration = legacy
+settings.reloadIfClean()
+precondition(rowButton(3, 0).state == .on)
+savedConfiguration = nil
+settings.reloadIfClean()
+precondition((0..<4).allSatisfy { rowButton($0, 0).state == .off })
+rowButton(0, 0).performClick(nil)
+finishSwitch(ok: true)
+rowButton(3, 4).performClick(nil)
+let removeButton = descendants(window.attachedSheet!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Delete Profile" }!
+removeButton.performClick(nil)
+waitForSheetToClose()
+precondition(profileTable.table.numberOfRows == 3)
 settings.present(tab: .exceptions)
 settle()
 content.layoutSubtreeIfNeeded()
@@ -834,6 +692,8 @@ func captureWindow(_ window: NSWindow, named name: String) throws {
 }
 
 if CommandLine.arguments.count >= 2 {
+    app.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
     for (index, name) in ["server", "exceptions"].enumerated() {
         selectPane(index)
         if name == "exceptions" {
@@ -875,4 +735,4 @@ if CommandLine.arguments.count >= 2 {
 }
 about.close()
 window.close()
-print("Passed first setup, legacy migration, per-client drafts, removal and relaunch, external endpoint changes, validation, cancellation and retry, window reuse, toolbar panes, and busy state.")
+print("Passed profile editing, migration, persistence, switching, failure recovery, diagnostics, Exceptions and GeoIP settings.")

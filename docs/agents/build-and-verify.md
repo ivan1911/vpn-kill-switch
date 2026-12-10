@@ -6,7 +6,7 @@ Start in the project root on macOS with Xcode Command Line Tools and Python 3. U
 
 | If the change concerns | Edit here | Verify across the boundary |
 | --- | --- | --- |
-| Client, server or Settings | `SettingsWindow.swift`, `Peer.swift` and `VPNClient.swift` (the shell list is `client_table` in `Guard/config.sh`; `Tests/clients.sh` keeps them equal) | Each client has its own local draft. Apply commits the client and VPN server together. The saved PF anchor also supports older Shadowrocket installs. Check both fresh setup and upgrade. |
+| Client, server or Settings | `SettingsWindow.swift`, `VPNProfiles.swift`, `Peer.swift` and `VPNClient.swift` (the shell list is `client_table` in `Guard/config.sh`; `Tests/clients.sh` keeps them equal) | Named profiles live in user preferences. Activation commits the client and VPN server together. The saved PF anchor also supports older Shadowrocket installs. Check both fresh setup and upgrade. |
 | Firewall and service lifecycle | `Guard/guard-install.sh`, `guard.sh`, `guard.plist`, `peer.sh`, `upgrade-service.sh` and the included config, profile and policy scripts in `Guard/` | The root LaunchDaemon reconciles the selected profile with PF. A disconnected client has no allowed tunnel. Removing the service must work offline even after the client app is removed. |
 | Menu status and reconnect | `main.swift`, `Admin.swift`, `Status.swift`, `Guard/check.sh` | The menu observes the applied VPN profile. A connection event wakes the authorized monitor. The checker reports the rules actually installed. During reconnect, macOS can report Connected before PF allows the interface. Exercise the retry and a late result from the previous selection. |
 | External IPv4 and flag | `ExternalIP.swift`, `GeoIP.swift`, `main.swift`, `SettingsWindow.swift` | Protection fetches the external IPv4 on demand. GeoIP matches that address locally. Check stale replies, missing or invalid data, and retention of the installed database after a failed update. |
@@ -73,7 +73,7 @@ Each Swift suite has a separate `main.swift`. Compile it with its production dep
     run_suite DebugLog Admin.swift
     run_suite Mutation Admin.swift Status.swift
     run_suite VPNEvents Admin.swift Status.swift
-    run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsView.swift SettingsWindow.swift
+    run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsView.swift VPNProfiles.swift SettingsWindow.swift
 )
 ```
 

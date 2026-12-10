@@ -45,7 +45,7 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 info = dict(CFBundleIdentifier='io.github.ivan1911.vpn-kill-switch',
             CFBundleName='VPN Kill Switch', CFBundleDisplayName='VPN Kill Switch',
             CFBundleExecutable='VPNKillSwitch', CFBundlePackageType='APPL',
-            CFBundleVersion='41', CFBundleDevelopmentRegion='en', CFBundleIconFile='AppIcon.icns',
+            CFBundleVersion='42', CFBundleDevelopmentRegion='en', CFBundleIconFile='AppIcon.icns',
             LSMinimumSystemVersion='13.0', LSUIElement=True,
             NSHighResolutionCapable=True, VPNKillSwitchDebugDefault=True)
 info.update(plistlib.loads(pathlib.Path(sys.argv[5]).read_bytes()))
@@ -54,7 +54,7 @@ PY
 compile_arch() {
     arch=$1
     /usr/bin/xcrun swiftc -swift-version 5 -O -target "$arch-apple-macosx13.0" \
-        -framework AppKit ExceptionsView.swift SettingsWindow.swift VPNClient.swift Peer.swift MenuGlyph.swift Status.swift GuardConfirmation.swift StatusMenuFeedback.swift ExternalIP.swift GeoIP.swift Admin.swift main.swift "$tmp/Commands.swift" \
+        -framework AppKit ExceptionsView.swift VPNProfiles.swift SettingsWindow.swift VPNClient.swift Peer.swift MenuGlyph.swift Status.swift GuardConfirmation.swift StatusMenuFeedback.swift ExternalIP.swift GeoIP.swift Admin.swift main.swift "$tmp/Commands.swift" \
         -o "$tmp/VPNKillSwitch-$arch"
 }
 case "${VPN_BUILD_ARCH:-universal}" in
