@@ -211,7 +211,7 @@ enum Admin {
                 case .remove:
                     explanation = "The installer could not finish removing the firewall service or rules. Retry removal."
                 case .apply:
-                    explanation = "The firewall could not save or activate the VPN configuration. Open Settings, check the server and select its Active button again."
+                    explanation = "The firewall could not save or activate the VPN configuration. Open Settings, check the server and click Make Active again."
                 case .exceptions:
                     explanation = "The firewall could not save or activate the edited list. Open Settings, check the entries and try Apply again."
                 case .readExceptions:
