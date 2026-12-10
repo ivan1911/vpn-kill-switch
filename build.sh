@@ -45,7 +45,7 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 info = dict(CFBundleIdentifier='io.github.ivan1911.vpn-kill-switch',
             CFBundleName='VPN Kill Switch', CFBundleDisplayName='VPN Kill Switch',
             CFBundleExecutable='VPNKillSwitch', CFBundlePackageType='APPL',
-            CFBundleVersion='42', CFBundleDevelopmentRegion='en', CFBundleIconFile='AppIcon.icns',
+            CFBundleVersion='43', CFBundleDevelopmentRegion='en', CFBundleIconFile='AppIcon.icns',
             LSMinimumSystemVersion='13.0', LSUIElement=True,
             NSHighResolutionCapable=True, VPNKillSwitchDebugDefault=True)
 info.update(plistlib.loads(pathlib.Path(sys.argv[5]).read_bytes()))

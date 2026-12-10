@@ -62,7 +62,8 @@ func selectPaneWithKeyboard(_ index: Int) {
     precondition(tabs.selectedTabViewItem?.label == expectedPanes[index])
 }
 let controls = descendants(tabs.tabViewItems[0].view!)
-let profileTable = controls.compactMap { $0 as? ProfileTable }.first!
+let details = controls.compactMap { $0 as? ProfileDetails }.first!
+precondition(!details.isHiddenOrHasHiddenAncestor && !controls.contains { $0.accessibilityLabel() == "Profile view" })
 let disclosure = controls.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Diagnostics" }!
 disclosure.performClick(nil)
 content.layoutSubtreeIfNeeded()
@@ -176,7 +177,7 @@ precondition(!download.isHiddenOrHasHiddenAncestor && download.isEnabled && relo
 
 settings.present(tab: .server)
 content.layoutSubtreeIfNeeded()
-precondition(profileTable.table.numberOfRows == 0)
+precondition(details.list.numberOfRows == 0)
 let shadowrocketRule = "pass out quick inet proto tcp from any to 203.0.113.7 port 443 flags any no state"
 let happPlusRule = "pass out quick inet proto udp from any to 198.51.100.123 port 8443 no state"
 let legacy = VPNConfiguration(rules: shadowrocketRule)!
@@ -202,9 +203,16 @@ precondition(VPNConfiguration(rules: shadowrocketRule + "\n#\tclient shadowrocke
 precondition(VPNConfiguration(rules: shadowrocketRule + "\n# endpoint") == nil)
 precondition(Peer(address: "203.0.113.7\0.example", port: "443", transport: "tcp") == nil)
 
-func rowButton(_ row: Int, _ column: Int) -> NSButton {
-    let cell = profileTable.table.view(atColumn: column, row: row, makeIfNecessary: true)!
-    return descendants(cell).compactMap { $0 as? NSButton }.first!
+func selectProfile(_ row: Int) {
+    details.list.selectRowIndexes([row], byExtendingSelection: false)
+}
+func activateProfile(_ row: Int) {
+    selectProfile(row)
+    details.activate.performClick(nil)
+}
+func isActive(_ row: Int) -> Bool {
+    let cell = details.list.view(atColumn: 0, row: row, makeIfNecessary: true)!
+    return descendants(cell).compactMap { $0 as? NSImageView }.contains { $0.image != nil }
 }
 
 func waitForSheetToClose() {
@@ -215,8 +223,8 @@ func waitForSheetToClose() {
     precondition(window.attachedSheet == nil)
 }
 
-func editProfile(row: Int? = nil, name: String, ip: String, port: String, transport: Int = 0, save: Bool = true) {
-    (row.map { rowButton($0, 4) } ?? profileTable.add).performClick(nil)
+func addProfile(name: String, ip: String, port: String, transport: Int = 0, save: Bool = true) {
+    details.add.performClick(nil)
     let sheet = window.attachedSheet!
     let views = descendants(sheet.contentView!)
     let fields = views.compactMap { $0 as? NSTextField }.filter { $0.isEditable }
@@ -235,12 +243,12 @@ func editProfile(row: Int? = nil, name: String, ip: String, port: String, transp
     waitForSheetToClose()
 }
 
-editProfile(name: "Invalid", ip: "127.0.0.1", port: "443", save: false)
-editProfile(name: "Amsterdam", ip: "203.0.113.10", port: "443")
-editProfile(name: "Duplicate", ip: "203.0.113.10", port: "443", save: false)
-editProfile(name: "Frankfurt", ip: "198.51.100.20", port: "8443")
-editProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: 1)
-precondition(profileTable.table.numberOfRows == 3 && savedConfiguration == nil)
+addProfile(name: "Invalid", ip: "127.0.0.1", port: "443", save: false)
+addProfile(name: "Amsterdam", ip: "203.0.113.10", port: "443")
+addProfile(name: "Duplicate", ip: "203.0.113.10", port: "443", save: false)
+addProfile(name: "Frankfurt", ip: "198.51.100.20", port: "8443")
+addProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: 1)
+precondition(details.list.numberOfRows == 3 && savedConfiguration == nil)
 var pending: VPNConfiguration?
 settings.onApply = { pending = $0 }
 func finishSwitch(ok: Bool, cancelled: Bool = false) {
@@ -249,23 +257,26 @@ func finishSwitch(ok: Bool, cancelled: Bool = false) {
     settings.finish(Admin.Result(ok: ok, cancelled: cancelled, message: ""), configuration: request)
     pending = nil
 }
-rowButton(0, 0).performClick(nil)
-precondition(!profileTable.add.isEnabled && rowButton(0, 0).state == .off)
+activateProfile(0)
+precondition(!details.add.isEnabled && !isActive(0))
 finishSwitch(ok: true)
-precondition(rowButton(0, 0).state == .on)
+precondition(isActive(0))
 for cancelled in [true, false] {
-    rowButton(1, 0).performClick(nil)
+    activateProfile(1)
     finishSwitch(ok: false, cancelled: cancelled)
-    precondition(rowButton(0, 0).state == .on && rowButton(1, 0).state == .off)
+    precondition(isActive(0) && !isActive(1))
 }
-rowButton(1, 0).performClick(nil)
+activateProfile(1)
 finishSwitch(ok: true)
-precondition(rowButton(0, 0).state == .off && rowButton(1, 0).state == .on)
-editProfile(row: 1, name: "Frankfurt", ip: "198.51.100.21", port: "8443")
+precondition(!isActive(0) && isActive(1))
+selectProfile(1)
+details.editor!.address.stringValue = "198.51.100.21"
+details.editor!.update()
+details.save.performClick(nil)
 precondition(pending?.peer.address == "198.51.100.21")
 finishSwitch(ok: false)
-precondition(rowButton(1, 0).state == .on && profileTable.table.numberOfRows == 3)
-rowButton(0, 0).performClick(nil)
+precondition(isActive(1) && details.list.numberOfRows == 3)
+activateProfile(0)
 finishSwitch(ok: true)
 let persisted = ServerProfiles(preferences: preferences, configuration: nil)
 precondition(persisted.rows.map(\.name) == ["Amsterdam", "Frankfurt", "Helsinki"])
@@ -280,17 +291,47 @@ migrated.remove(old.id)
 precondition(ServerProfiles(preferences: legacyPreferences, configuration: bothConfigured).rows.count == 2)
 savedConfiguration = legacy
 settings.reloadIfClean()
-precondition(rowButton(3, 0).state == .on)
+precondition(isActive(3))
 savedConfiguration = nil
 settings.reloadIfClean()
-precondition((0..<4).allSatisfy { rowButton($0, 0).state == .off })
-rowButton(0, 0).performClick(nil)
+precondition((0..<4).allSatisfy { !isActive($0) })
+activateProfile(0)
 finishSwitch(ok: true)
-rowButton(3, 4).performClick(nil)
-let removeButton = descendants(window.attachedSheet!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Delete Profile" }!
-removeButton.performClick(nil)
-waitForSheetToClose()
-precondition(profileTable.table.numberOfRows == 3)
+selectProfile(3)
+details.remove.performClick(nil)
+precondition(details.list.numberOfRows == 3)
+details.list.selectRowIndexes([1], byExtendingSelection: false)
+precondition(details.editor?.name.stringValue == "Frankfurt" && savedConfiguration?.peer.address == "203.0.113.10")
+details.editor!.address.stringValue = "198.51.100.20"
+details.editor!.update()
+if CommandLine.arguments.count >= 2 { try captureWindow(window, named: "server-details") }
+details.editor!.port.stringValue = "8444"
+details.editor!.update()
+precondition(details.save.isEnabled && !details.activate.isEnabled)
+details.list.selectRowIndexes([2], byExtendingSelection: false)
+details.list.selectRowIndexes([1], byExtendingSelection: false)
+precondition(details.editor!.port.stringValue == "8444")
+details.save.performClick(nil)
+precondition(pending == nil && savedConfiguration?.peer.address == "203.0.113.10")
+precondition(ServerProfiles(preferences: preferences, configuration: nil).rows[1].fields.port == "8444")
+details.activate.performClick(nil)
+precondition(pending?.peer.port == 8444 && !details.add.isEnabled)
+finishSwitch(ok: false, cancelled: true)
+precondition(details.activate.isEnabled && isActive(0))
+details.activate.performClick(nil)
+finishSwitch(ok: true)
+precondition(!details.activate.isEnabled && !details.remove.isEnabled && isActive(1))
+details.editor!.port.stringValue = "8445"
+details.editor!.update()
+precondition(details.save.title == "Save and Apply")
+details.save.performClick(nil)
+finishSwitch(ok: false)
+precondition(details.save.isEnabled && details.editor?.port.stringValue == "8445")
+details.save.performClick(nil)
+finishSwitch(ok: true)
+precondition(savedConfiguration?.peer.port == 8445 && !details.save.isEnabled)
+activateProfile(0)
+finishSwitch(ok: true)
 settings.present(tab: .exceptions)
 settle()
 content.layoutSubtreeIfNeeded()

@@ -71,7 +71,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
     private let showLog = LinkButton(title: "Show in Finder", target: nil, action: nil)
     private let logPath = NSTextField(wrappingLabelWithString: DebugLog.fileURL.path)
     private let profiles: ServerProfiles
-    private let profileTable = ProfileTable()
+    private let profileDetails = ProfileDetails()
     private var editor: ProfileEditor?
     private var pendingProfile: ServerProfile?
     private let feedback = NSTextField(wrappingLabelWithString: "")
@@ -93,7 +93,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         self.readConfiguration = readConfiguration
         self.installedClients = installedClients
         self.profiles = ServerProfiles(preferences: preferences, configuration: readConfiguration())
-        let window = SettingsPaneWindow(contentRect: NSRect(x: 0, y: 0, width: 596, height: 354),
+        let window = SettingsPaneWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 382),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "VPN Kill Switch Settings"
@@ -104,7 +104,7 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         toolbar.displayMode = .iconAndLabel
         window.toolbarStyle = .preference
         window.toolbar = toolbar
-        window.setContentSize(NSSize(width: 596, height: 354))
+        window.setContentSize(NSSize(width: 620, height: 382))
         window.center()
         window.setFrameAutosaveName("VPNKillSwitch.Settings")
         window.selectPane = { [weak self] index in self?.select(Tab.allCases[index]) }
@@ -249,7 +249,9 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
     }
 
     func unappliedDraftServer(for client: VPNClient) -> String? {
-        guard let editor, let saved, saved.client == client, editor.editsActiveEndpoint else { return nil }
+        guard let saved, saved.client == client else { return nil }
+        let current = editor ?? profileDetails.editor
+        guard current?.editsActiveEndpoint == true else { return nil }
         return saved.peer.label
     }
 
@@ -270,22 +272,47 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
 
     private func serverView() -> NSView {
         let view = NSView()
-        profileTable.activate = { [weak self] in self?.activate($0) }
-        profileTable.edit = { [weak self] in self?.openEditor($0) }
+        profileDetails.makeEditor = { [weak self] in self?.makeEditor($0) }
+        profileDetails.onActivate = { [weak self] in self?.activate($0) }
+        profileDetails.onAdd = { [weak self] in self?.addProfile() }
+        profileDetails.onRemove = { [weak self] original in
+            guard let self else { return }
+            self.reloadIfClean()
+            guard !self.isSaving, !self.operationBusy, !original.matches(self.saved) else { return }
+            self.profiles.remove(original.id)
+            self.message("")
+            self.updateControls()
+        }
+        profileDetails.onSave = { [weak self] original, candidate in
+            guard let self else { return }
+            let wasActive = original.matches(self.saved)
+            self.reloadIfClean()
+            guard !self.isSaving, !self.operationBusy, self.profiles.rows.contains(original),
+                  original.matches(self.saved) == wasActive else { return }
+            self.saveProfile(candidate, editingActive: wasActive)
+        }
         let diagnostics = diagnosticsView()
         feedback.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         feedback.maximumNumberOfLines = 2
-        for child in [profileTable, diagnostics, feedback] {
+        let panel = NSBox()
+        panel.boxType = .custom
+        panel.titlePosition = .noTitle
+        panel.cornerRadius = 9
+        panel.borderColor = .separatorColor
+        panel.fillColor = .controlBackgroundColor
+        panel.contentViewMargins = .zero
+        panel.contentView = profileDetails
+        for child in [panel, diagnostics, feedback] as [NSView] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
         NSLayoutConstraint.activate([
-            profileTable.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            profileTable.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            profileTable.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            diagnostics.topAnchor.constraint(equalTo: profileTable.bottomAnchor, constant: 12),
-            diagnostics.leadingAnchor.constraint(equalTo: profileTable.leadingAnchor),
-            diagnostics.trailingAnchor.constraint(equalTo: profileTable.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            diagnostics.topAnchor.constraint(equalTo: panel.bottomAnchor, constant: 8),
+            diagnostics.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+            diagnostics.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
             feedback.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor),
             feedback.trailingAnchor.constraint(equalTo: diagnostics.trailingAnchor),
             feedback.topAnchor.constraint(equalTo: diagnostics.bottomAnchor, constant: 4),
@@ -294,17 +321,20 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         return view
     }
 
-    private func openEditor(_ original: ServerProfile?) {
-        guard let window, editor == nil, !operationBusy, !isSaving else { return }
-        let wasActive = original?.matches(saved) == true
+    private func makeEditor(_ original: ServerProfile?) -> ProfileEditor {
         let initialClient = saved?.client ?? (availableClients.count == 1 ? availableClients.first : nil)
-        let editor = ProfileEditor(profile: original, active: wasActive, initialClient: initialClient) { [weak self] candidate in
+        return ProfileEditor(profile: original, active: original?.matches(saved) == true, initialClient: initialClient) { [weak self] candidate in
             self?.profiles.rows.contains {
                 $0.id != candidate.id && $0.client == candidate.client && $0.fields.peer == candidate.fields.peer
             } ?? false
         }
+    }
+
+    private func addProfile() {
+        guard let window, editor == nil, !operationBusy, !isSaving else { return }
+        let editor = makeEditor(nil)
         self.editor = editor
-        editor.alert.beginSheetModal(for: window) { [weak self] response in
+        editor.makeAlert().beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             self.editor = nil
             guard !self.operationBusy, !self.isSaving else {
@@ -312,25 +342,19 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
                 return
             }
             self.reloadIfClean()
-            let active = original?.matches(self.saved) == true
-            guard active == wasActive else {
-                self.message("The active profile changed. Open the editor again.", error: true)
-                return
+            if response == .alertFirstButtonReturn, let candidate = editor.value, editor.canSave {
+                self.saveProfile(candidate, editingActive: false)
             }
-            if response == .alertThirdButtonReturn, let original, !active {
-                self.profiles.remove(original.id)
-                self.message("")
-            } else if response == .alertFirstButtonReturn, let candidate = editor.value {
-                editor.update()
-                guard editor.alert.buttons[0].isEnabled else { return }
-                if active && !candidate.matches(self.saved) {
-                    self.activate(candidate)
-                    return
-                }
-                self.profiles.save(candidate)
-                self.message(active ? "Profile saved." : "Profile saved. Select its Active button to use it.")
-            }
-            self.updateControls()
+        }
+    }
+
+    private func saveProfile(_ profile: ServerProfile, editingActive: Bool) {
+        if editingActive && !profile.matches(saved) {
+            activate(profile)
+        } else {
+            profiles.save(profile)
+            message("Profile saved.")
+            updateControls(selecting: profile.id)
         }
     }
 
@@ -580,8 +604,8 @@ final class SettingsWindow: NSWindowController, NSTextFieldDelegate, NSTabViewDe
         }
     }
 
-    private func updateControls() {
-        profileTable.show(profiles.rows, saved: saved, busy: operationBusy || isSaving)
+    private func updateControls(selecting id: UUID? = nil) {
+        profileDetails.show(profiles.rows, saved: saved, busy: operationBusy || isSaving, selecting: id)
     }
 
 }
