@@ -1465,6 +1465,14 @@ probeHost.contentView = probeContent
 probeHost.defaultButtonCell = probeButton.cell as? NSButtonCell
 probeHost.makeKeyAndOrderFront(nil)
 let pp = Pane(probeView, in: probeHost)
+// A failure here must describe this window, not the earlier wiring window.
+expectDiagnostics = {
+    let cell = probeHost.defaultButtonCell
+    let owner = cell == nil ? "none" : cell === probeButton.cell ? "probe" : String(describing: type(of: cell!.controlView ?? cell!))
+    return "presses=\(probe.presses) defaultButton=\(owner) canApply=\(probeView.model.canApply) "
+        + "checking=\(probeView.isChecking) rows=\(probeView.model.rows) responder=\(probeHost.firstResponder.map { String(describing: type(of: $0)) } ?? "nil") "
+        + "key=\(probeHost.isKeyWindow)"
+}
 probeView.refreshIfClean()
 settle(probeView)
 pp.sync()
