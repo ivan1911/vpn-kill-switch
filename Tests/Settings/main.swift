@@ -1117,6 +1117,9 @@ wireReset()
 wireHost.makeFirstResponder(wp.table)
 wp.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
 expect(wm.selection == IndexSet(integer: 2))
+// SwiftUI routes Delete to `onDeleteCommand` only once it has seen the list take focus, which it notices a moment
+// after the window's first responder changes. A person always pauses between focusing the list and pressing Delete.
+spin(0.5)
 wp.press(.delete)
 settle(wireView)
 wp.sync()
