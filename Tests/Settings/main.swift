@@ -109,9 +109,13 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> 
     while !condition() && Date() < deadline {
         RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
     }
-    if !condition(), let expectDiagnostics { print("Diagnostics: \(expectDiagnostics())") }
-    precondition(condition(), "\(message()) (line \(line))")
+    guard !condition() else { return }
+    let report = "\(message()) (line \(line))" + (expectDiagnostics.map { "\n    state: \($0())" } ?? "")
+    FileHandle.standardError.write(Data("Wiring check failed: \(report)\n".utf8))
+    expectFailures.append(report)
 }
+/// Failed wiring checks. They are collected so one run on a CI runner reports every difference, then fail the suite.
+var expectFailures: [String] = []
 /// Describes the window and model state when an `expect` fails, for failures that only happen on a CI runner.
 var expectDiagnostics: (() -> String)?
 func waitForSheet(_ open: Bool, line: UInt = #line) {
@@ -1141,6 +1145,8 @@ pp.press(.ret)
 expect(!probeView.model.canApply && probe.presses == 2, "After the edit the default button answers Return again.")
 probeHost.contentView = NSView()
 probeHost.close()
+expectDiagnostics = nil
+precondition(expectFailures.isEmpty, "\(expectFailures.count) wiring checks failed:\n" + expectFailures.joined(separator: "\n"))
 
 
 // A long list scrolls inside the form. Adding a row scrolls the new row and the actions into view, and a refused
