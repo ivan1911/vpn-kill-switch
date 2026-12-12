@@ -200,7 +200,8 @@ private struct ProfileRow: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .accessibilityLabel("Server actions")
+            .help("Server actions")
+            .accessibilityLabel("Actions for \(profile.name)")
         }
     }
 }
