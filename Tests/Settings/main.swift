@@ -514,7 +514,10 @@ settle()
 content.layoutSubtreeIfNeeded()
 precondition(tabs.tabViewItems[1].view === settings.exceptions.hostingView)
 precondition(tabs.tabViewItems[1].view is NSHostingView<ExceptionsPane>)
-precondition(window.defaultButtonCell == nil, "Apply is the SwiftUI default action, not the window's default button.")
+// SwiftUI may bridge the `.defaultAction` Apply into an AppKit default button (macOS 13–15) or keep it to itself.
+// Either way no other default button is left from the AppKit pane.
+precondition(window.defaultButtonCell.map { $0.controlView?.isDescendant(of: settings.exceptions.hostingView) == true } ?? true,
+             "The only default button on the Exceptions tab is its Apply.")
 let ex = settings.exceptions.model
 let sp = Pane(settings.exceptions, in: window)
 // An empty list shows its guidance and still accepts a new entry.
@@ -1012,6 +1015,57 @@ wp.press(.ret)
 settle(wireView)
 wp.sync()
 precondition(wm.rows.count == 4 && wm.rows[3] == "10.7.7.7/32" && wireApplies.isEmpty, "Return in the new-exception field adds and does not apply.")
+
+// 2b. Where AppKit owns the default button (SwiftUI bridges `.defaultAction` that way on macOS 13–15), Return in a row
+// or the new-exception field still belongs to the field, and the default button answers Return again afterwards.
+final class DefaultButtonProbe: NSObject {
+    var presses = 0
+    @objc func press(_ sender: Any?) { presses += 1 }
+}
+let probe = DefaultButtonProbe()
+let probeView = ExceptionsView(read: { "10.0.0.0/8\n172.16.0.0/12" })
+probeView.onApply = { _, _ in probeView.finish(Admin.Result(ok: false, cancelled: true, message: "")) }
+let probeButton = NSButton(title: "Default", target: probe, action: #selector(DefaultButtonProbe.press(_:)))
+probeButton.keyEquivalent = "\r"
+let probeContent = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 424))
+probeView.hostingView.frame = probeContent.bounds
+probeView.hostingView.autoresizingMask = [.width, .height]
+probeContent.addSubview(probeView.hostingView)
+probeButton.frame = NSRect(x: 8, y: 8, width: 90, height: 24)
+probeContent.addSubview(probeButton)
+let probeHost = NSWindow(contentRect: probeContent.frame, styleMask: [.titled], backing: .buffered, defer: false)
+probeHost.contentView = probeContent
+probeHost.defaultButtonCell = probeButton.cell as? NSButtonCell
+probeHost.makeKeyAndOrderFront(nil)
+let pp = Pane(probeView, in: probeHost)
+probeView.refreshIfClean()
+settle(probeView)
+pp.sync()
+probeHost.makeFirstResponder(pp.table)
+pp.press(.ret)
+precondition(probe.presses == 1, "Return with nothing editing reaches the AppKit default button (the control).")
+pp.edit(1)
+pp.type("10.1.2.3")
+pp.press(.ret)
+settle(probeView)
+pp.sync()
+precondition(probe.presses == 1 && probeView.model.rows[1] == "10.1.2.3/32", "Return in a row commits it and skips the default button.")
+pp.enter("10.7.7.7")
+pp.press(.ret)
+settle(probeView)
+pp.sync()
+precondition(probe.presses == 1 && probeView.model.rows.last == "10.7.7.7/32", "Return in the new-exception field adds and skips the default button.")
+probeHost.makeFirstResponder(pp.table)
+// Discard the draft so Apply is off and cannot take Return itself.
+probeView.model.reload()
+settle(probeView)
+pp.sync()
+probeHost.makeFirstResponder(pp.table)
+pp.press(.ret)
+precondition(!probeView.model.canApply && probe.presses == 2, "After the edit the default button answers Return again.")
+probeHost.contentView = NSView()
+probeHost.close()
+wireHost.makeKeyAndOrderFront(nil)
 
 // 3. Escape restores the row and leaves the editor.
 wireReset()
