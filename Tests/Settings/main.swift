@@ -1016,7 +1016,64 @@ settle(wireView)
 wp.sync()
 precondition(wm.rows.count == 4 && wm.rows[3] == "10.7.7.7/32" && wireApplies.isEmpty, "Return in the new-exception field adds and does not apply.")
 
-// 2b. Where AppKit owns the default button (SwiftUI bridges `.defaultAction` that way on macOS 13–15), Return in a row
+// 3. Escape restores the row and leaves the editor.
+wireReset()
+wp.edit(1)
+wp.type("10.9.9.9")
+wp.press(.escape)
+settle(wireView)
+wp.sync()
+precondition(wm.rows[1] == "172.16.0.0/12" && wm.message.isEmpty, "Escape restores the row.")
+precondition(wp.editingField == nil && wireHost.firstResponder is NSTableView, "Escape leaves the editor for the list.")
+
+// 4. A plain click on a row's text selects that row alone and edits it. Command-click toggles the list selection.
+wireReset()
+wp.click(at: wp.margin(of: 0), modifiers: .command)
+wp.click(at: wp.margin(of: 2), modifiers: .command)
+precondition(wm.selection == IndexSet([0, 2]) && wp.editingField == nil, "Command-clicks select several rows.")
+wp.click(at: wp.center(of: wp.rowFields[1]))
+precondition(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A plain click edits the row and selects it alone.")
+wp.press(.delete)
+precondition(wm.rows.count == 3, "Delete in an editor edits text and removes no row.")
+wireReset()
+wp.click(at: wp.margin(of: 0), modifiers: .command)
+wp.click(at: wp.center(of: wp.rowFields[2]), modifiers: .command)
+precondition(wp.editingField == nil && wm.selection == IndexSet([0, 2]), "A Command-click on a row's text selects it instead of editing.")
+// 5. Delete removes the selected rows while the list is focused.
+wireHost.makeFirstResponder(wp.table)
+wp.press(.delete)
+settle(wireView)
+wp.sync()
+precondition(wm.rows == ["172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes every selected row.")
+wireReset()
+wireHost.makeFirstResponder(wp.table)
+wp.table.selectRowIndexes(IndexSet(0...2), byExtendingSelection: false)
+spin(0.2)
+precondition(wm.selection == IndexSet(0...2), "A range selected in the list reaches the model.")
+wp.press(.delete)
+settle(wireView)
+wp.sync()
+precondition(wm.rows.isEmpty && wm.showsEmptyHint && wp.fields.count == 1)
+
+// 6. Apply ends the open edit first, and continues only if the row was accepted.
+wireReset()
+wp.edit(0)
+wp.type("10.8.*")
+wm.apply()
+settle(wireView)
+precondition(wireApplies.count == 1 && wireApplies[0].1 == "10.8.0.0/16\n172.16.0.0/12\n192.168.0.0/16", "Apply includes the row being edited.")
+wireReset()
+wp.edit(0)
+wp.type("bad")
+wm.apply()
+settle(wireView)
+waitUntil { wp.editingField === wp.rowFields[0] }
+precondition(wireApplies.isEmpty && wm.selection == IndexSet(integer: 0) && wp.editor!.string == "bad" && wm.messageIsError,
+             "Apply stops at the invalid row, selects it and leaves it editable.")
+wireHost.contentView = NSView()
+wireHost.close()
+
+// 7. Where AppKit owns the default button (SwiftUI bridges `.defaultAction` that way on macOS 13–15), Return in a row
 // or the new-exception field still belongs to the field, and the default button answers Return again afterwards.
 final class DefaultButtonProbe: NSObject {
     var presses = 0
@@ -1065,63 +1122,7 @@ pp.press(.ret)
 precondition(!probeView.model.canApply && probe.presses == 2, "After the edit the default button answers Return again.")
 probeHost.contentView = NSView()
 probeHost.close()
-wireHost.makeKeyAndOrderFront(nil)
 
-// 3. Escape restores the row and leaves the editor.
-wireReset()
-wp.edit(1)
-wp.type("10.9.9.9")
-wp.press(.escape)
-settle(wireView)
-wp.sync()
-precondition(wm.rows[1] == "172.16.0.0/12" && wp.editingField == nil && wireHost.firstResponder is NSTableView && wm.message.isEmpty)
-
-// 4. A plain click on a row's text selects that row alone and edits it. Command-click toggles the list selection.
-wireReset()
-wp.click(at: wp.margin(of: 0), modifiers: .command)
-wp.click(at: wp.margin(of: 2), modifiers: .command)
-precondition(wm.selection == IndexSet([0, 2]) && wp.editingField == nil, "Command-clicks select several rows.")
-wp.click(at: wp.center(of: wp.rowFields[1]))
-precondition(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A plain click edits the row and selects it alone.")
-wp.press(.delete)
-precondition(wm.rows.count == 3, "Delete in an editor edits text and removes no row.")
-wireReset()
-wp.click(at: wp.margin(of: 0), modifiers: .command)
-wp.click(at: wp.center(of: wp.rowFields[2]), modifiers: .command)
-precondition(wp.editingField == nil && wm.selection == IndexSet([0, 2]), "A Command-click on a row's text selects it instead of editing.")
-// 5. Delete removes the selected rows while the list is focused.
-wireHost.makeFirstResponder(wp.table)
-wp.press(.delete)
-settle(wireView)
-wp.sync()
-precondition(wm.rows == ["172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes every selected row.")
-wireReset()
-wireHost.makeFirstResponder(wp.table)
-wp.table.selectRowIndexes(IndexSet(0...2), byExtendingSelection: false)
-spin(0.2)
-precondition(wm.selection == IndexSet(0...2), "A range selected in the list reaches the model.")
-wp.press(.delete)
-settle(wireView)
-wp.sync()
-precondition(wm.rows.isEmpty && wm.showsEmptyHint && wp.fields.count == 1)
-
-// 6. Apply ends the open edit first, and continues only if the row was accepted.
-wireReset()
-wp.edit(0)
-wp.type("10.8.*")
-wm.apply()
-settle(wireView)
-precondition(wireApplies.count == 1 && wireApplies[0].1 == "10.8.0.0/16\n172.16.0.0/12\n192.168.0.0/16", "Apply includes the row being edited.")
-wireReset()
-wp.edit(0)
-wp.type("bad")
-wm.apply()
-settle(wireView)
-waitUntil { wp.editingField === wp.rowFields[0] }
-precondition(wireApplies.isEmpty && wm.selection == IndexSet(integer: 0) && wp.editor!.string == "bad" && wm.messageIsError,
-             "Apply stops at the invalid row, selects it and leaves it editable.")
-wireHost.contentView = NSView()
-wireHost.close()
 
 // A long list scrolls inside the form. Adding a row scrolls the new row and the actions into view, and a refused
 // draft on a row that is scrolled away is scrolled into view and focused.
