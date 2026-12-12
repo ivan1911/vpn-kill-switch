@@ -37,9 +37,9 @@ To bring the menu bar icon back after every login, open **Settings → General**
 
 ### Allow a printer or another local device
 
-Open **Settings → Exceptions**, type the device’s IPv4 address in the **New exception** row and press Return (or click **+**), then click **Apply**. For example, adding `192.168.1.50` lets that one device bypass the VPN. Add a network only if you want every address in it to bypass the VPN, including while disconnected. To revoke access, select the entry, click **−** (or press Delete), then click **Apply**.
+Open **Settings → General** and click **Edit Exceptions…**. In the sheet, type the device’s IPv4 address in the **New exception** row and press Return (or click **+**), then click **Apply**. **Cancel** or Escape closes the sheet without saving. For example, adding `192.168.1.50` lets that one device bypass the VPN. Add a network only if you want every address in it to bypass the VPN, including while disconnected. To revoke access, select the entry, click **−** (or press Delete), then click **Apply**.
 
-![Exceptions settings with one example printer address allowed outside the VPN.](docs/screenshots/exceptions.png)
+![The Exceptions sheet with one example printer address allowed outside the VPN.](docs/screenshots/exceptions.png)
 
 [View in dark mode](docs/screenshots/exceptions-dark.png)
 
