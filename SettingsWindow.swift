@@ -427,6 +427,8 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
 }
 
 enum AboutPanel {
+    static let guideURL = URL(string: "https://github.com/ivan1911/vpn-kill-switch#readme")!
+
     static func present() {
         let info = Bundle.main.infoDictionary ?? [:]
         let version = info["VPNBuildIdentifier"] as? String ?? info["CFBundleShortVersionString"] as? String ?? "—"
@@ -435,7 +437,7 @@ enum AboutPanel {
             attributes: [.foregroundColor: NSColor.labelColor]
         )
         credits.append(NSAttributedString(string: "Open Guide", attributes: [
-            .link: URL(string: "https://github.com/ivan1911/vpn-kill-switch#readme")!
+            .link: guideURL
         ]))
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
