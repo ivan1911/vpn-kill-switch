@@ -377,7 +377,8 @@ struct ListClickRouter: NSViewRepresentable {
             guard requests != handledFocus else { return }
             handledFocus = requests
             guard let row else { return }
-            DispatchQueue.main.async { [weak self] in self?.focusRow(row, attempts: 20) }
+            // A busy Mac can take a while to fill a scrolled-in cell, so keep trying for about two seconds.
+            DispatchQueue.main.async { [weak self] in self?.focusRow(row, attempts: 100) }
         }
 
         private var table: NSTableView? {

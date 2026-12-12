@@ -977,12 +977,23 @@ wireView.refreshIfClean()
 settle(wireView)
 wireReset()
 
+// Who changed the rows last, with the call stack, to find what undoes an edit on a CI runner.
+var rowTrace: [String] = []
+var lastTracedRows = wm.rows
+wm.onChange = {
+    guard wm.rows != lastTracedRows else { return }
+    lastTracedRows = wm.rows
+    rowTrace.append("rows=\(wm.rows) editing=\(wm.isEditingRow) checking=\(wm.isChecking)\n        "
+        + Thread.callStackSymbols.dropFirst().prefix(16).joined(separator: "\n        "))
+    if rowTrace.count > 4 { rowTrace.removeFirst() }
+}
 expectDiagnostics = {
     let responder = wireHost.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
     return "key=\(wireHost.isKeyWindow) keyWindow=\(NSApp.keyWindow?.title ?? "nil") main=\(wireHost.isMainWindow) "
         + "active=\(NSApp.isActive) responder=\(responder) editing=\(wp.editingField.map { wp.fields.firstIndex(of: $0) ?? -1 } ?? -2) "
         + "rows=\(wm.rows) selection=\(Array(wm.selection)) tableSelection=\(Array(wp.table.selectedRowIndexes)) message=\(wm.message) checking=\(wm.isChecking) "
-        + "fields=\(wp.fields.map(\.stringValue)) windows=\(NSApp.windows.filter(\.isVisible).count)"
+        + "fields=\(wp.fields.map(\.stringValue)) windows=\(NSApp.windows.filter(\.isVisible).count) applies=\(wireApplies.count)"
+        + "\n    last row changes:\n      " + rowTrace.joined(separator: "\n      ")
 }
 // 1. Ending an edit by Tab, Shift-Tab, moving focus or a click elsewhere checks the row and keeps an invalid draft.
 let ways: [(String, () -> Void)] = [
