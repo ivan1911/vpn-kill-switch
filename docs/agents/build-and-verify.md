@@ -54,7 +54,7 @@ Run these blocks from the project root. For shell changes, regenerate the standa
 
 Each Swift suite has a separate `main.swift`. Compile it with its production dependencies. The Settings suite opens a test window and uses isolated preferences. The GuardConfirmation suite drives native modal alerts with keyboard and button input. The VPNEvents harness runs the real monitor loop against a fixture checker.
 
-Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The GUI suites (Settings, GuardConfirmation, MenuFeedback) then show no window, sheet, alert or menu-bar item and never activate the app, so they take no keyboard focus; screenshots render the same. Without it they open visible windows as before. `Tests/HiddenGUI.swift` holds the shared switch and the checks that nothing became visible.
+Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The GUI suites (Settings, GuardConfirmation, MenuFeedback) then show no window, sheet, alert or menu-bar item and never activate the app, so they take no keyboard focus; screenshots render the same. Without it they open visible windows as before. `Tests/HiddenGUI.swift` holds the shared switch and the checks that nothing became visible. CI also sets `VPN_TESTS_EVENT_WIRING=advisory`: the Settings checks that drive the Exceptions list with synthetic key and mouse events only print warnings there, because a hosted runner has no display session to deliver them reliably. Run them strictly on a Mac before merging changes to the Exceptions pane.
 
 ```sh
 (

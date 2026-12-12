@@ -32,6 +32,7 @@ jobs:
       - name: Run Swift suites
         env:
           VPN_TESTS_HIDDEN: "1"
+          VPN_TESTS_EVENT_WIRING: advisory
         run: |
           set -eu
           test_dir=$(mktemp -d)
