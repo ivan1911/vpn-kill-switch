@@ -3,10 +3,6 @@ import Darwin
 
 enum Transport: String, Codable {
     case tcp, udp
-
-    /// Position in the Settings TCP/UDP control.
-    init(segment: Int) { self = segment == 1 ? .udp : .tcp }
-    var segment: Int { self == .udp ? 1 : 0 }
 }
 
 struct Peer: Equatable {

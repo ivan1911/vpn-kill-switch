@@ -29,6 +29,29 @@ jobs:
           /bin/sh Tests/upgrade-service.sh
           python3 Tests/guard.py
 
+      - name: Run Swift suites
+        env:
+          VPN_TESTS_HIDDEN: "1"
+        run: |
+          set -eu
+          test_dir=$(mktemp -d)
+          trap 'rm -rf "$test_dir"' EXIT
+          run_suite() {
+            suite=$1
+            shift
+            xcrun swiftc -swift-version 5 "$@" "Tests/$suite/main.swift" -o "$test_dir/$suite"
+            "$test_dir/$suite"
+          }
+          run_suite Status Status.swift
+          run_suite ExternalIP Status.swift ExternalIP.swift
+          run_suite MenuFeedback StatusMenuFeedback.swift Tests/HiddenGUI.swift
+          run_suite GuardConfirmation Status.swift GuardConfirmation.swift Tests/HiddenGUI.swift
+          run_suite GeoIP GeoIP.swift
+          run_suite DebugLog Admin.swift
+          run_suite Mutation Admin.swift Status.swift
+          run_suite VPNEvents Admin.swift Status.swift
+          run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsModel.swift ExceptionsPane.swift ExceptionsView.swift GeoIPPane.swift ProfilesPane.swift VPNProfiles.swift SettingsWindow.swift Tests/HiddenGUI.swift
+
       - name: Build universal development disk image
         run: ./build-dmg.sh
 
