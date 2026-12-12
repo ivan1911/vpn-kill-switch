@@ -13,10 +13,10 @@ The release uses an ad hoc signature. If macOS says it cannot verify the develop
 ## Set up your VPN
 
 1. Open the server profile you use in **Shadowrocket** or **Happ Plus**. Find the VPN server’s **IPv4 address, port and transport** (TCP or UDP). If the profile uses a hostname, get the numeric IPv4 address from your provider and use it in the client too. Keep the original TLS SNI or Host value.
-2. In the VPN Kill Switch menu, open **Settings… → VPN Server**. Click **Add Server…**, name the server, choose your client, enter those same values and click **Save**. The server appears in the **Server** list. Click its **…** menu, choose **Use This Server** and approve the change. A checkmark and **In use** mark the server you are using. You can save several servers and switch between them the same way. The same menu has **Edit…** and **Remove Server…**. Select the corresponding server in your VPN client as well.
+2. In the VPN Kill Switch menu, open **Settings…**. It opens on **General**, with your servers at the top under **VPN Server**. Click **Add Server…**, name the server, choose your client, enter those same values and click **Save**. The server appears in the **VPN Server** list. Click its **…** menu, choose **Use This Server** and approve the change. A checkmark and **In use** mark the server you are using. You can save several servers and switch between them the same way. The same menu has **Edit…** and **Remove Server…**. Select the corresponding server in your VPN client as well.
 3. In Shadowrocket, set **Global Routing → Proxy**. Connect your chosen VPN client, open the VPN Kill Switch menu and choose **Install Kill Switch…**. Approve the prompt. When the menu reads **Protection: On**, traffic can use the VPN tunnel.
 
-![VPN Server settings with three saved servers and Amsterdam in use.](docs/screenshots/vpn-server.png)
+![General settings with three saved servers under VPN Server and Amsterdam in use.](docs/screenshots/vpn-server.png)
 
 [View in dark mode](docs/screenshots/vpn-server-dark.png)
 
