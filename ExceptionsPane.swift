@@ -7,8 +7,20 @@ import SwiftUI
 struct ExceptionsPane: View {
     static let title = "Exceptions"
     static let hint = "These destinations bypass the VPN, even when disconnected. Localhost is always allowed."
-    /// Fits under the Settings toolbar (its content is 424 pt tall), so the sheet never hangs below the window.
+    /// The sheet's width and its height before it fits its rows (`ExceptionsView.fitSheet`). The height fits under the
+    /// Settings toolbar at the window's minimum content height (424 pt), so the sheet never hangs below the window.
     static let size = NSSize(width: 540, height: 392)
+    /// What the sheet leaves free of the Settings content below it.
+    static let parentMargin: CGFloat = 32
+    static let minimumHeight: CGFloat = 260
+    /// Title, the − + bar, the hint and the buttons around the list rows.
+    private static let chromeHeight: CGFloat = 224
+
+    /// The height that shows every row without scrolling, the new-exception row and the footer included.
+    static func idealHeight(for model: ExceptionsModel) -> CGFloat {
+        let rowCount = model.rows.count + 1 + (model.showsEmptyHint ? 1 : 0)
+        return chromeHeight + CGFloat(rowCount) * rowHeight + (model.message.isEmpty ? 0 : 20)
+    }
     static let newEntryPlaceholder = "IPv4, CIDR or 192.168.*"
     static let rowHeight: CGFloat = 37
 

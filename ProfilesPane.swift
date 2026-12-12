@@ -189,12 +189,7 @@ private struct ProfileRow: View {
             .lineLimit(1)
             Spacer()
             if active { Text("In use").foregroundStyle(.secondary) }
-            Menu {
-                Button("Use This Server") { model.activate(profile) }.disabled(!model.canActivate(profile))
-                Button("Edit…") { model.beginEdit(profile) }.disabled(model.busy)
-                Divider()
-                Button("Remove Server…") { model.removal = profile }.disabled(!model.canRemove(profile))
-            } label: {
+            Menu { actions } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .menuStyle(.borderlessButton)
@@ -203,6 +198,16 @@ private struct ProfileRow: View {
             .help("Server actions")
             .accessibilityLabel("Actions for \(profile.name)")
         }
+        .contentShape(Rectangle())
+        .contextMenu { actions }
+    }
+
+    /// The same commands in the "…" menu and in the row's context menu.
+    @ViewBuilder private var actions: some View {
+        Button("Use This Server") { model.activate(profile) }.disabled(!model.canActivate(profile))
+        Button("Edit…") { model.beginEdit(profile) }.disabled(model.busy)
+        Divider()
+        Button("Remove Server…") { model.removal = profile }.disabled(!model.canRemove(profile))
     }
 }
 

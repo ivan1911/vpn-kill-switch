@@ -19,8 +19,12 @@ final class ExceptionsView {
         sheet.isReleasedWhenClosed = false
         sheet.contentView = hostingView
         sheet.onCancel = { [weak model] in model?.cancel() }
+        sheetLoaded = true
         return sheet
     }()
+
+    /// False until the sheet exists. Until then the hosting view may live in a test's window, so nothing creates it.
+    private var sheetLoaded = false
 
     var onApply: ((_ previous: String, _ next: String) -> Void)? {
         get { model.onApply }
@@ -37,7 +41,24 @@ final class ExceptionsView {
         hostingView = NSHostingView(rootView: ExceptionsPane(model: model))
         hostingView.sizingOptions = []
         model.hostWindow = { [weak hostingView] in hostingView?.window }
+        model.onChange = { [weak self] in
+            guard let self, self.sheetLoaded else { return }
+            self.fitSheet()
+        }
         model.resignRowEditor = { [weak hostingView] in RowEditing.end(in: hostingView?.window) }
+    }
+
+    /// Sizes the sheet to its rows, up to `maximumHeight` (by default what the window under it leaves free), keeping
+    /// its top edge where it is so an attached sheet stays under the toolbar.
+    func fitSheet(maximumHeight: CGFloat? = nil) {
+        let limit = maximumHeight
+            ?? sheet.sheetParent.map { $0.contentLayoutRect.height - ExceptionsPane.parentMargin }
+            ?? ExceptionsPane.size.height
+        let height = max(ExceptionsPane.minimumHeight, min(ExceptionsPane.idealHeight(for: model), limit))
+        let frame = sheet.frame
+        guard frame.height != height else { return }
+        sheet.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height),
+                       display: true, animate: sheet.isVisible)
     }
 
     func refreshIfClean() { model.refreshIfClean() }

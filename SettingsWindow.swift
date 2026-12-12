@@ -44,11 +44,19 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         var toolbarIdentifier: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
     }
 
+    /// Fits General with three servers down to Diagnostics. People can make General taller, never narrower.
+    static let defaultContentSize = NSSize(width: 620, height: 620)
+    /// Also the height of GeoIP, which fits it with an error showing.
+    static let minimumContentHeight: CGFloat = 424
+
     let exceptions: ExceptionsView
     let geoIP: GeoIPStore
     var onGeoIPChange: (() -> Void)?
     let geoIPPane = GeoIPPaneModel()
     private var databaseWasDownloading = false
+    /// The content height General keeps while this app runs: the default, or what the user dragged it to.
+    private var generalContentHeight = SettingsWindow.defaultContentSize.height
+    private var fittingPane = false
     private let tabs = NSTabView()
     private var generalHost: NSView?
     let generalPane = GeneralPaneModel()
@@ -77,10 +85,13 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         self.readConfiguration = readConfiguration
         self.installedClients = installedClients
         self.profiles = ServerProfiles(preferences: preferences, configuration: readConfiguration())
-        let window = SettingsPaneWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 424),
-                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let window = SettingsPaneWindow(contentRect: NSRect(origin: .zero, size: Self.defaultContentSize),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "VPN Kill Switch Settings"
+        // The panes keep their width; the window grows only taller, so a long General page needs no scrolling.
+        window.contentMinSize = NSSize(width: Self.defaultContentSize.width, height: Self.minimumContentHeight)
+        window.contentMaxSize = NSSize(width: Self.defaultContentSize.width, height: .greatestFiniteMagnitude)
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.isReleasedWhenClosed = false
         window.delegate = self
         let toolbar = NSToolbar(identifier: "VPNKillSwitch.SettingsPanes")
@@ -88,9 +99,11 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         toolbar.displayMode = .iconAndLabel
         window.toolbarStyle = .preference
         window.toolbar = toolbar
-        window.setContentSize(NSSize(width: 620, height: 424))
+        window.setContentSize(Self.defaultContentSize)
         window.center()
         window.setFrameAutosaveName("VPNKillSwitch.Settings")
+        // The autosaved frame keeps the position; each pane sets the height.
+        fitWindow(to: .general, animate: false)
         window.selectPane = { [weak self] index in self?.select(Tab.allCases[index]) }
 
         tabs.tabViewType = .noTabsNoBorder
@@ -108,6 +121,7 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         }
         geoIPPane.show(geoIP)
         toolbar.selectedItemIdentifier = Tab.general.toolbarIdentifier
+        window.title = Tab.general.title
         tabs.delegate = self
         tabs.translatesAutoresizingMaskIntoConstraints = false
         let content = window.contentView!
@@ -157,6 +171,7 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
             return
         }
         exceptions.refreshIfClean()
+        exceptions.fitSheet(maximumHeight: window.contentLayoutRect.height - ExceptionsPane.parentMargin)
         DebugLog.write("settings.exceptions.open")
         window.beginSheet(sheet)
     }
@@ -201,10 +216,36 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let identifier = tabViewItem?.identifier as? String, let tab = Tab(rawValue: identifier) else { return }
         window?.toolbar?.selectedItemIdentifier = tab.toolbarIdentifier
+        // A window of several panes is titled by the pane it shows, and is as tall as that pane needs.
+        window?.title = tab.title
+        fitWindow(to: tab, animate: window?.isVisible == true)
         if tab == .geoIP { geoIPPane.focusURLField() }
         guard window?.isVisible == true else { return }
         DebugLog.write("settings.tab selected=\(tab.rawValue)")
     }
+
+    /// Resizes the content to the pane's height, keeping the title bar where it is.
+    private func fitWindow(to tab: Tab, animate: Bool) {
+        guard let window else { return }
+        let height = tab == .general ? generalContentHeight : Self.minimumContentHeight
+        let frame = window.frame
+        var content = window.contentRect(forFrameRect: frame)
+        guard content.height != height else { return }
+        content.size.height = height
+        let size = window.frameRect(forContentRect: content).size
+        fittingPane = true
+        window.setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height),
+                        display: true, animate: animate)
+        fittingPane = false
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !fittingPane, let window, tabs.selectedTabViewItem?.identifier as? String == Tab.general.rawValue else { return }
+        generalContentHeight = window.contentRect(forFrameRect: window.frame).height
+    }
+
+    /// Settings keeps its width, and the zoom button is dimmed as in other Settings windows.
+    func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool { false }
 
     func windowWillClose(_ notification: Notification) {
         DebugLog.write("settings.close")

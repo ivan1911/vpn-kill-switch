@@ -6,13 +6,13 @@ app.setActivationPolicy(.accessory)
 
 let reason = "Install Shadowrocket in Applications and connect it first."
 let action = NSMenuItem()
-StatusMenuFeedback.setActionTitle("Shadowrocket required…", reason: reason, on: action)
+StatusMenuFeedback.setActionTitle("Install Kill Switch…", reason: reason, on: action)
 if #available(macOS 14.4, *) {
     precondition(action.subtitle == reason)
 } else {
     precondition(action.title.contains(reason))
 }
-precondition(action.accessibilityLabel() == "Shadowrocket required… " + reason)
+precondition(action.accessibilityLabel() == "Install Kill Switch… " + reason)
 StatusMenuFeedback.setActionTitle("Install Kill Switch…", reason: nil, on: action)
 if #available(macOS 14.4, *) { precondition(action.subtitle == nil) }
 precondition(action.title == "Install Kill Switch…")
