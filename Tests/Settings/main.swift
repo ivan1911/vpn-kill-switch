@@ -560,11 +560,19 @@ precondition(window.title == "General" && window.styleMask.contains(.resizable)
              && window.contentMaxSize.width == SettingsWindow.defaultContentSize.width,
              "Settings is titled by its pane and grows only taller.")
 precondition(window.delegate?.windowShouldZoom?(window, toFrame: window.frame) == false, "Settings does not zoom.")
-precondition(content.frame.height == SettingsWindow.defaultContentSize.height, "General opens at its default height.")
+// AppKit keeps the window on screen, so a small display (a CI runner's, say) gets a shorter General.
+let visibleHeight = window.screen?.visibleFrame.height ?? .greatestFiniteMagnitude
+let generalHeight = min(SettingsWindow.defaultContentSize.height,
+                        window.contentRect(forFrameRect: NSRect(x: 0, y: 0, width: window.frame.width, height: visibleHeight)).height)
+func checkGeneralHeight(_ message: String) {
+    precondition(abs(content.frame.height - generalHeight) <= 1,
+                 "\(message) (content \(content.frame.height), expected \(generalHeight), visible screen height \(visibleHeight)).")
+}
+checkGeneralHeight("General opens at its default height, or as tall as the screen allows")
 selectPane(1)
 precondition(content.frame.height == SettingsWindow.minimumContentHeight && window.title == "GeoIP", "GeoIP is shorter.")
 selectPane(0)
-precondition(content.frame.height == SettingsWindow.defaultContentSize.height, "General gets its height back.")
+checkGeneralHeight("General gets its height back")
 if CommandLine.arguments.count >= 2 {
     window.makeKeyAndOrderFront(nil)
     spin(0.3)
