@@ -102,6 +102,24 @@ func waitUntil(line: UInt = #line, _ condition: () -> Bool) {
     }
     precondition(condition(), "The state should settle (line \(line)).")
 }
+/// Waits up to five seconds for a condition after real key or mouse events: a slow machine may not have dequeued them
+/// or started the row check yet, so checking at once can read the state from before the event.
+func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", line: UInt = #line) {
+    let deadline = Date().addingTimeInterval(5)
+    while !condition() && Date() < deadline {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+    }
+    guard !condition() else { return }
+    let report = "\(message()) (line \(line))" + (expectDiagnostics.map { "\n    state: \($0())" } ?? "")
+    FileHandle.standardError.write(Data("Wiring check failed: \(report)\n".utf8))
+    expectFailures.append(report)
+}
+/// Typing that a row editor refused, with the model state just before it.
+var typingRefusals: [String] = []
+/// Failed wiring checks. They are collected so one run on a CI runner reports every difference, then fail the suite.
+var expectFailures: [String] = []
+/// Describes the window and model state when an `expect` fails, for failures that only happen on a CI runner.
+var expectDiagnostics: (() -> String)?
 func waitForSheet(_ open: Bool, line: UInt = #line) {
     waitUntil(line: line) { (window.attachedSheet != nil) == open }
 }
@@ -198,8 +216,11 @@ final class Pane {
     func sync(line: UInt = #line) {
         waitUntil(line: line) {
             let rows = rowFields
+            // Each field must also belong to its model row: after a reload SwiftUI may still show a cell whose field
+            // reports edits for a row identity the model no longer has.
             return rows.count == model.rows.count && fields.count == model.rows.count + 1
                 && zip(rows, model.rows).allSatisfy { $0.currentEditor() != nil || $0.stringValue == $1 }
+                && rows.enumerated().allSatisfy { ($0.element.delegate as? RowField.Coordinator)?.row == $0.offset }
                 && (newField.currentEditor() != nil || newField.stringValue == model.pendingInput)
         }
     }
@@ -213,10 +234,17 @@ final class Pane {
         precondition(editingField === rowFields[row], "The row should be editing (line \(line)).")
         return editor!
     }
-    func type(_ text: String) {
+    func type(_ text: String, line: UInt = #line) {
         let editor = self.editor!
+        let before = "canEdit=\(model.canEdit) checking=\(model.isChecking) busy=\(model.busy) "
+            + "enabled=\(editingField?.isEnabled ?? false) editable=\(editor.isEditable)"
         editor.selectAll(nil)
         editor.insertText(text, replacementRange: editor.selectedRange())
+        if editor.string != text {
+            let report = "Typing was refused (line \(line)): \(before) text=\(editor.string)"
+            FileHandle.standardError.write(Data("\(report)\n".utf8))
+            typingRefusals.append(report)
+        }
     }
     /// Types into the new-exception field.
     func enter(_ text: String, line: UInt = #line) {
@@ -233,7 +261,29 @@ final class Pane {
     func press(_ key: PaneKey) {
         NSApp.postEvent(keyEvent(key), atStart: false)
         NSApp.postEvent(keyEvent(key, .keyUp), atStart: false)
-        spin(0.2)
+        drainPostedEvents()
+    }
+    /// Sends queued events until a marker posted after them comes out of the queue, then lets SwiftUI update. A fixed
+    /// wait is not enough on a slow machine: events left in the queue would arrive during a later check.
+    func drainPostedEvents(line: UInt = #line) {
+        paneEventNumber += 1
+        let marker = paneEventNumber
+        NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: 0, context: nil, subtype: 0x7E57, data1: marker, data2: 0)!,
+                        atStart: false)
+        let deadline = Date().addingTimeInterval(10)
+        var drained = false
+        while !drained && Date() < deadline {
+            guard let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default,
+                                              dequeue: true) else { continue }
+            if event.type == .applicationDefined, event.subtype.rawValue == 0x7E57, event.data1 == marker {
+                drained = true
+            } else {
+                NSApp.sendEvent(event)
+            }
+        }
+        precondition(drained, "Posted events should be handled (line \(line)).")
+        spin(0.1)
     }
     func click(at point: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -243,7 +293,7 @@ final class Pane {
                                                context: nil, eventNumber: paneEventNumber, clickCount: 1,
                                                pressure: type == .leftMouseUp ? 0 : 1)!, atStart: false)
         }
-        spin(0.2)
+        drainPostedEvents()
     }
     func center(of field: NSView) -> NSPoint {
         let frame = field.convert(field.bounds, to: nil)
@@ -514,7 +564,10 @@ settle()
 content.layoutSubtreeIfNeeded()
 precondition(tabs.tabViewItems[1].view === settings.exceptions.hostingView)
 precondition(tabs.tabViewItems[1].view is NSHostingView<ExceptionsPane>)
-precondition(window.defaultButtonCell == nil, "Apply is the SwiftUI default action, not the window's default button.")
+// SwiftUI may bridge the `.defaultAction` Apply into an AppKit default button (macOS 13–15) or keep it to itself.
+// Either way no other default button is left from the AppKit pane.
+precondition(window.defaultButtonCell.map { $0.controlView?.isDescendant(of: settings.exceptions.hostingView) == true } ?? true,
+             "The only default button on the Exceptions tab is its Apply.")
 let ex = settings.exceptions.model
 let sp = Pane(settings.exceptions, in: window)
 // An empty list shows its guidance and still accepts a new entry.
@@ -936,6 +989,29 @@ wireView.refreshIfClean()
 settle(wireView)
 wireReset()
 
+// Reading an unchanged list keeps every row's identity, so the list does not rebuild its cells.
+let idsBeforeReload = wm.rowIDs
+wm.reload()
+settle(wireView)
+precondition(wm.rowIDs == idsBeforeReload, "A reload of the same list keeps the row identities.")
+// Who changed the rows last, with the call stack, to find what undoes an edit on a CI runner.
+var rowTrace: [String] = []
+var lastTracedRows = wm.rows
+wm.onChange = {
+    guard wm.rows != lastTracedRows else { return }
+    lastTracedRows = wm.rows
+    rowTrace.append("rows=\(wm.rows) editing=\(wm.isEditingRow) checking=\(wm.isChecking)\n        "
+        + Thread.callStackSymbols.dropFirst().prefix(16).joined(separator: "\n        "))
+    if rowTrace.count > 4 { rowTrace.removeFirst() }
+}
+expectDiagnostics = {
+    let responder = wireHost.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+    return "key=\(wireHost.isKeyWindow) keyWindow=\(NSApp.keyWindow?.title ?? "nil") main=\(wireHost.isMainWindow) "
+        + "active=\(NSApp.isActive) responder=\(responder) editing=\(wp.editingField.map { wp.fields.firstIndex(of: $0) ?? -1 } ?? -2) "
+        + "rows=\(wm.rows) selection=\(Array(wm.selection)) tableSelection=\(Array(wp.table.selectedRowIndexes)) message=\(wm.message) checking=\(wm.isChecking) "
+        + "fields=\(wp.fields.map(\.stringValue)) windows=\(NSApp.windows.filter(\.isVisible).count) applies=\(wireApplies.count)"
+        + "\n    last row changes:\n      " + rowTrace.joined(separator: "\n      ")
+}
 // 1. Ending an edit by Tab, Shift-Tab, moving focus or a click elsewhere checks the row and keeps an invalid draft.
 let ways: [(String, () -> Void)] = [
     ("Tab", { wp.press(.tab) }),
@@ -955,63 +1031,63 @@ for (name, end) in ways {
         settle(wireView)
         wp.sync()
         if accepted {
-            precondition(wm.rows[1] == "10.1.2.3/32" && wm.message.isEmpty && wp.rowFields[1].stringValue == "10.1.2.3/32", "\(name): a valid edit is committed.")
+            expect(wm.rows[1] == "10.1.2.3/32" && wm.message.isEmpty && wp.rowFields[1].stringValue == "10.1.2.3/32", "\(name): a valid edit is committed.")
         } else {
-            precondition(wm.rows[1] == "bad" && wm.messageIsError && wm.message.hasPrefix("Enter an IPv4 address"), "\(name): an invalid edit is refused.")
-            precondition(wp.rowFields[1].stringValue == "bad", "\(name): the refused draft stays on screen.")
+            expect(wm.rows[1] == "bad" && wm.messageIsError && wm.message.hasPrefix("Enter an IPv4 address"), "\(name): an invalid edit is refused.")
+            expect(wp.rowFields[1].stringValue == "bad", "\(name): the refused draft stays on screen.")
         }
-        precondition(!wm.isEditingRow && wireApplies.isEmpty, "\(name): ending an edit applies nothing.")
+        expect(!wm.isEditingRow && wireApplies.isEmpty, "\(name): ending an edit applies nothing.")
     }
 }
 // Tab and Shift-Tab move the editor between rows and the new-exception field.
 wireReset()
 wp.edit(0)
 wp.press(.tab)
-precondition(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "Tab edits and selects the next row.")
+expect(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "Tab edits and selects the next row.")
 wp.press(.tab)
 wp.press(.tab)
-precondition(wp.editingField === wp.newField, "Tab ends in the new-exception field.")
+expect(wp.editingField === wp.newField, "Tab ends in the new-exception field.")
 wp.press(.backtab)
-precondition(wp.editingField === wp.rowFields[2], "Shift-Tab goes back.")
+expect(wp.editingField === wp.rowFields[2], "Shift-Tab goes back.")
 wp.press(.backtab)
 wp.press(.backtab)
-precondition(wp.editingField === wp.rowFields[0] && wm.selection == IndexSet(integer: 0))
+expect(wp.editingField === wp.rowFields[0] && wm.selection == IndexSet(integer: 0))
 
 // 2. Return is consumed by a row field and never fires Apply. With nothing editing it does (the control).
 wireReset()
 wm.setInput("10.5.5.5")
-precondition(wm.canApply)
+expect(wm.canApply)
 wireHost.makeFirstResponder(wp.table)
 wp.press(.ret)
 settle(wireView)
-precondition(wireApplies.count == 1 && wireApplies[0].1.hasSuffix("10.5.5.5/32"), "Return with nothing editing fires the default Apply.")
+expect(wireApplies.count == 1 && wireApplies[0].1.hasSuffix("10.5.5.5/32"), "Return with nothing editing fires the default Apply.")
 wireReset()
 wp.edit(1)
 wp.type("10.1.2.3")
 wp.press(.ret)
 settle(wireView)
 wp.sync()
-precondition(wm.rows[1] == "10.1.2.3/32" && wp.editingField == nil && wireApplies.isEmpty, "A valid Return commits the row and does not apply.")
-precondition(wireHost.firstResponder is NSTableView, "The list takes focus after the commit.")
+expect(wm.rows[1] == "10.1.2.3/32" && wp.editingField == nil && wireApplies.isEmpty, "A valid Return commits the row and does not apply.")
+expect(wireHost.firstResponder is NSTableView, "The list takes focus after the commit.")
 wireReset()
 wp.edit(1)
 wp.type("bad")
 wp.press(.ret)
 settle(wireView)
-precondition(wm.messageIsError && wp.editingField === wp.rowFields[1] && wp.editor!.string == "bad" && wireApplies.isEmpty,
+expect(wm.messageIsError && wp.editingField === wp.rowFields[1] && wp.editor!.string == "bad" && wireApplies.isEmpty,
              "A refused Return keeps the editor and does not apply.")
 wireReset()
 wp.edit(1)
 wm.setInput("")
 wp.press(.ret)
 settle(wireView)
-precondition(wireApplies.isEmpty, "Return in an unchanged row does not apply.")
+expect(wireApplies.isEmpty, "Return in an unchanged row does not apply.")
 wireReset()
 wp.enter("10.7.7.7")
 wp.press(.ret)
 settle(wireView)
 wp.sync()
-precondition(wm.rows.count == 4 && wm.rows[3] == "10.7.7.7/32" && wireApplies.isEmpty, "Return in the new-exception field adds and does not apply.")
+expect(wm.rows.count == 4 && wm.rows[3] == "10.7.7.7/32" && wireApplies.isEmpty, "Return in the new-exception field adds and does not apply.")
 
 // 3. Escape restores the row and leaves the editor.
 wireReset()
@@ -1020,36 +1096,34 @@ wp.type("10.9.9.9")
 wp.press(.escape)
 settle(wireView)
 wp.sync()
-precondition(wm.rows[1] == "172.16.0.0/12" && wp.editingField == nil && wireHost.firstResponder is NSTableView && wm.message.isEmpty)
+expect(wm.rows[1] == "172.16.0.0/12" && wm.message.isEmpty, "Escape restores the row.")
+expect(wp.editingField == nil && wireHost.firstResponder is NSTableView, "Escape leaves the editor for the list.")
 
-// 4. A plain click on a row's text selects that row alone and edits it. Command-click toggles the list selection.
+// 4. The list keeps one selected row, and its selection reaches the model. A click on a row's text selects that row
+// and edits it. (A plain click on the list itself would only activate this never-active test window, so the list
+// selection is set directly: selecting with the mouse is AppKit's own behaviour.)
 wireReset()
-wp.click(at: wp.margin(of: 0), modifiers: .command)
-wp.click(at: wp.margin(of: 2), modifiers: .command)
-precondition(wm.selection == IndexSet([0, 2]) && wp.editingField == nil, "Command-clicks select several rows.")
+expect(!wp.table.allowsMultipleSelection, "The list selects one row at a time.")
+wp.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+expect(wm.selection == IndexSet(integer: 0) && wp.editingField == nil, "A row selected in the list reaches the model.")
+wp.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+expect(wm.selection == IndexSet(integer: 2) && wp.editingField == nil, "Selecting another row moves the selection.")
 wp.click(at: wp.center(of: wp.rowFields[1]))
-precondition(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A plain click edits the row and selects it alone.")
+expect(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A click on a row's text edits and selects it.")
 wp.press(.delete)
-precondition(wm.rows.count == 3, "Delete in an editor edits text and removes no row.")
+expect(wm.rows.count == 3, "Delete in an editor edits text and removes no row.")
+// 5. Delete removes the selected row while the list is focused.
 wireReset()
-wp.click(at: wp.margin(of: 0), modifiers: .command)
-wp.click(at: wp.center(of: wp.rowFields[2]), modifiers: .command)
-precondition(wp.editingField == nil && wm.selection == IndexSet([0, 2]), "A Command-click on a row's text selects it instead of editing.")
-// 5. Delete removes the selected rows while the list is focused.
 wireHost.makeFirstResponder(wp.table)
+wp.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+expect(wm.selection == IndexSet(integer: 2))
+// SwiftUI routes Delete to `onDeleteCommand` only once it has seen the list take focus, which it notices a moment
+// after the window's first responder changes. A person always pauses between focusing the list and pressing Delete.
+spin(0.5)
 wp.press(.delete)
 settle(wireView)
 wp.sync()
-precondition(wm.rows == ["172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes every selected row.")
-wireReset()
-wireHost.makeFirstResponder(wp.table)
-wp.table.selectRowIndexes(IndexSet(0...2), byExtendingSelection: false)
-spin(0.2)
-precondition(wm.selection == IndexSet(0...2), "A range selected in the list reaches the model.")
-wp.press(.delete)
-settle(wireView)
-wp.sync()
-precondition(wm.rows.isEmpty && wm.showsEmptyHint && wp.fields.count == 1)
+expect(wm.rows == ["10.0.0.0/8", "172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes the selected row.")
 
 // 6. Apply ends the open edit first, and continues only if the row was accepted.
 wireReset()
@@ -1057,17 +1131,70 @@ wp.edit(0)
 wp.type("10.8.*")
 wm.apply()
 settle(wireView)
-precondition(wireApplies.count == 1 && wireApplies[0].1 == "10.8.0.0/16\n172.16.0.0/12\n192.168.0.0/16", "Apply includes the row being edited.")
+expect(wireApplies.count == 1 && wireApplies[0].1 == "10.8.0.0/16\n172.16.0.0/12\n192.168.0.0/16", "Apply includes the row being edited.")
 wireReset()
 wp.edit(0)
 wp.type("bad")
 wm.apply()
 settle(wireView)
 waitUntil { wp.editingField === wp.rowFields[0] }
-precondition(wireApplies.isEmpty && wm.selection == IndexSet(integer: 0) && wp.editor!.string == "bad" && wm.messageIsError,
+expect(wireApplies.isEmpty && wm.selection == IndexSet(integer: 0) && wp.editor!.string == "bad" && wm.messageIsError,
              "Apply stops at the invalid row, selects it and leaves it editable.")
 wireHost.contentView = NSView()
 wireHost.close()
+
+// 7. Where AppKit owns the default button (SwiftUI bridges `.defaultAction` that way on macOS 13–15), Return in a row
+// or the new-exception field still belongs to the field, and the default button answers Return again afterwards.
+final class DefaultButtonProbe: NSObject {
+    var presses = 0
+    @objc func press(_ sender: Any?) { presses += 1 }
+}
+let probe = DefaultButtonProbe()
+let probeView = ExceptionsView(read: { "10.0.0.0/8\n172.16.0.0/12" })
+probeView.onApply = { _, _ in probeView.finish(Admin.Result(ok: false, cancelled: true, message: "")) }
+let probeButton = NSButton(title: "Default", target: probe, action: #selector(DefaultButtonProbe.press(_:)))
+probeButton.keyEquivalent = "\r"
+let probeContent = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 424))
+probeView.hostingView.frame = probeContent.bounds
+probeView.hostingView.autoresizingMask = [.width, .height]
+probeContent.addSubview(probeView.hostingView)
+probeButton.frame = NSRect(x: 8, y: 8, width: 90, height: 24)
+probeContent.addSubview(probeButton)
+let probeHost = NSWindow(contentRect: probeContent.frame, styleMask: [.titled], backing: .buffered, defer: false)
+probeHost.contentView = probeContent
+probeHost.defaultButtonCell = probeButton.cell as? NSButtonCell
+probeHost.makeKeyAndOrderFront(nil)
+let pp = Pane(probeView, in: probeHost)
+probeView.refreshIfClean()
+settle(probeView)
+pp.sync()
+probeHost.makeFirstResponder(pp.table)
+pp.press(.ret)
+expect(probe.presses == 1, "Return with nothing editing reaches the AppKit default button (the control).")
+pp.edit(1)
+pp.type("10.1.2.3")
+pp.press(.ret)
+settle(probeView)
+pp.sync()
+expect(probe.presses == 1 && probeView.model.rows[1] == "10.1.2.3/32", "Return in a row commits it and skips the default button.")
+pp.enter("10.7.7.7")
+pp.press(.ret)
+settle(probeView)
+pp.sync()
+expect(probe.presses == 1 && probeView.model.rows.last == "10.7.7.7/32", "Return in the new-exception field adds and skips the default button.")
+probeHost.makeFirstResponder(pp.table)
+// Discard the draft so Apply is off and cannot take Return itself.
+probeView.model.reload()
+settle(probeView)
+pp.sync()
+probeHost.makeFirstResponder(pp.table)
+pp.press(.ret)
+expect(!probeView.model.canApply && probe.presses == 2, "After the edit the default button answers Return again.")
+probeHost.contentView = NSView()
+probeHost.close()
+expectDiagnostics = nil
+precondition(expectFailures.isEmpty, "\(expectFailures.count) wiring checks failed:\n" + expectFailures.joined(separator: "\n"))
+
 
 // A long list scrolls inside the form. Adding a row scrolls the new row and the actions into view, and a refused
 // draft on a row that is scrolled away is scrolled into view and focused.

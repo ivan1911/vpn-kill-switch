@@ -314,8 +314,12 @@ final class ExceptionsModel: ObservableObject {
     private func showList(_ result: String) {
         generation += 1
         endRowEditing()
+        // A row that is still in the list keeps its identity, so the list does not rebuild its cell: a field that is
+        // rebuilt while the user types would report the edit for a row that no longer exists.
+        var reusable: [String: [UUID]] = [:]
+        for (text, id) in zip(rows, rowIDs) { reusable[text, default: []].append(id) }
         rows = result.split(separator: "\n").map(String.init)
-        rowIDs = rows.map { _ in UUID() }
+        rowIDs = rows.map { text in reusable[text]?.isEmpty == false ? reusable[text]!.removeFirst() : UUID() }
         saved = rows
         needsProtectedRead = false
         needsReadRetry = false

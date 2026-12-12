@@ -65,7 +65,7 @@ Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The
     run_suite() {
         suite=$1
         shift
-        xcrun swiftc -swift-version 5 "$@" "Tests/$suite/main.swift" -o "$test_dir/$suite"
+        xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" "$@" "Tests/$suite/main.swift" -o "$test_dir/$suite"
         "$test_dir/$suite"
     }
     run_suite Status Status.swift
