@@ -249,7 +249,29 @@ final class Pane {
     func press(_ key: PaneKey) {
         NSApp.postEvent(keyEvent(key), atStart: false)
         NSApp.postEvent(keyEvent(key, .keyUp), atStart: false)
-        spin(0.2)
+        drainPostedEvents()
+    }
+    /// Sends queued events until a marker posted after them comes out of the queue, then lets SwiftUI update. A fixed
+    /// wait is not enough on a slow machine: events left in the queue would arrive during a later check.
+    func drainPostedEvents(line: UInt = #line) {
+        paneEventNumber += 1
+        let marker = paneEventNumber
+        NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: 0, context: nil, subtype: 0x7E57, data1: marker, data2: 0)!,
+                        atStart: false)
+        let deadline = Date().addingTimeInterval(10)
+        var drained = false
+        while !drained && Date() < deadline {
+            guard let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default,
+                                              dequeue: true) else { continue }
+            if event.type == .applicationDefined, event.subtype.rawValue == 0x7E57, event.data1 == marker {
+                drained = true
+            } else {
+                NSApp.sendEvent(event)
+            }
+        }
+        precondition(drained, "Posted events should be handled (line \(line)).")
+        spin(0.1)
     }
     func click(at point: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -259,7 +281,7 @@ final class Pane {
                                                context: nil, eventNumber: paneEventNumber, clickCount: 1,
                                                pressure: type == .leftMouseUp ? 0 : 1)!, atStart: false)
         }
-        spin(0.2)
+        drainPostedEvents()
     }
     func center(of field: NSView) -> NSPoint {
         let frame = field.convert(field.bounds, to: nil)
