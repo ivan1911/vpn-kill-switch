@@ -109,8 +109,11 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> 
     while !condition() && Date() < deadline {
         RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
     }
+    if !condition(), let expectDiagnostics { print("Diagnostics: \(expectDiagnostics())") }
     precondition(condition(), "\(message()) (line \(line))")
 }
+/// Describes the window and model state when an `expect` fails, for failures that only happen on a CI runner.
+var expectDiagnostics: (() -> String)?
 func waitForSheet(_ open: Bool, line: UInt = #line) {
     waitUntil(line: line) { (window.attachedSheet != nil) == open }
 }
@@ -948,6 +951,13 @@ wireView.refreshIfClean()
 settle(wireView)
 wireReset()
 
+expectDiagnostics = {
+    let responder = wireHost.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+    return "key=\(wireHost.isKeyWindow) keyWindow=\(NSApp.keyWindow?.title ?? "nil") main=\(wireHost.isMainWindow) "
+        + "active=\(NSApp.isActive) responder=\(responder) editing=\(wp.editingField.map { wp.fields.firstIndex(of: $0) ?? -1 } ?? -2) "
+        + "rows=\(wm.rows) selection=\(Array(wm.selection)) message=\(wm.message) checking=\(wm.isChecking) "
+        + "fields=\(wp.fields.map(\.stringValue)) windows=\(NSApp.windows.filter(\.isVisible).count)"
+}
 // 1. Ending an edit by Tab, Shift-Tab, moving focus or a click elsewhere checks the row and keeps an invalid draft.
 let ways: [(String, () -> Void)] = [
     ("Tab", { wp.press(.tab) }),
