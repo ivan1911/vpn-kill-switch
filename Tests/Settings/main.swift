@@ -114,6 +114,8 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> 
     FileHandle.standardError.write(Data("Wiring check failed: \(report)\n".utf8))
     expectFailures.append(report)
 }
+/// Typing that a row editor refused, with the model state just before it.
+var typingRefusals: [String] = []
 /// Failed wiring checks. They are collected so one run on a CI runner reports every difference, then fail the suite.
 var expectFailures: [String] = []
 /// Describes the window and model state when an `expect` fails, for failures that only happen on a CI runner.
@@ -229,10 +231,17 @@ final class Pane {
         precondition(editingField === rowFields[row], "The row should be editing (line \(line)).")
         return editor!
     }
-    func type(_ text: String) {
+    func type(_ text: String, line: UInt = #line) {
         let editor = self.editor!
+        let before = "canEdit=\(model.canEdit) checking=\(model.isChecking) busy=\(model.busy) "
+            + "enabled=\(editingField?.isEnabled ?? false) editable=\(editor.isEditable)"
         editor.selectAll(nil)
         editor.insertText(text, replacementRange: editor.selectedRange())
+        if editor.string != text {
+            let report = "Typing was refused (line \(line)): \(before) text=\(editor.string)"
+            FileHandle.standardError.write(Data("\(report)\n".utf8))
+            typingRefusals.append(report)
+        }
     }
     /// Types into the new-exception field.
     func enter(_ text: String, line: UInt = #line) {
