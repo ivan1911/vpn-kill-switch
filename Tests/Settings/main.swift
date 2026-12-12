@@ -507,11 +507,11 @@ waitForGeoIPDownload()
 precondition(geoIP.database?.country(for: "192.0.2.1") == "DE", "The downloaded database should answer lookups.")
 precondition(geo.url == installedSource, "The field follows the store (\(geo.url)).")
 precondition(geoIPChanges >= 3, "The menu flag should refresh when the database changes.")
-precondition(geo.installed && GeoIPPaneModel.fileName == "geoip.dat" && geo.sizeText == "0.00 MB"
+precondition(geo.installed && GeoIPPaneModel.fileName == "geoip.dat" && geo.sizeText == ByteCountFormatter.string(fromByteCount: Int64(geoIP.byteCount), countStyle: .file)
              && geo.source == installedSource && geo.error.isEmpty,
              "The installed database shows its name, size and source.")
-precondition(geo.updatedText.range(of: #"^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$"#, options: .regularExpression) != nil,
-             "Last Updated uses dd.MM.yyyy HH:mm.")
+precondition(geo.updatedText == DateFormatter.localizedString(from: geoIP.updated!, dateStyle: .short, timeStyle: .short),
+             "Last updated follows the user's date and time format (\(geo.updatedText)).")
 precondition(geo.canDownload && geo.canUpdate && geo.fieldEnabled,
              "Download Database should be available when the installed URL is unchanged.")
 if CommandLine.arguments.count >= 2 {
@@ -554,7 +554,17 @@ selectPane(1)
 settings.present(tab: .general)
 content.layoutSubtreeIfNeeded()
 precondition(tabs.selectedTabViewItem?.label == "General" && model.rows.isEmpty)
-precondition(content.frame.size == NSSize(width: 620, height: 424), "Merging the panes keeps the window size.")
+precondition(content.frame.width == SettingsWindow.defaultContentSize.width
+             && content.frame.height >= SettingsWindow.minimumContentHeight, "Settings keeps its width and minimum height.")
+precondition(window.title == "General" && window.styleMask.contains(.resizable)
+             && window.contentMaxSize.width == SettingsWindow.defaultContentSize.width,
+             "Settings is titled by its pane and grows only taller.")
+precondition(window.delegate?.windowShouldZoom?(window, toFrame: window.frame) == false, "Settings does not zoom.")
+precondition(content.frame.height == SettingsWindow.defaultContentSize.height, "General opens at its default height.")
+selectPane(1)
+precondition(content.frame.height == SettingsWindow.minimumContentHeight && window.title == "GeoIP", "GeoIP is shorter.")
+selectPane(0)
+precondition(content.frame.height == SettingsWindow.defaultContentSize.height, "General gets its height back.")
 if CommandLine.arguments.count >= 2 {
     window.makeKeyAndOrderFront(nil)
     spin(0.3)
@@ -783,7 +793,10 @@ settle()
 content.layoutSubtreeIfNeeded()
 precondition(tabs.selectedTabViewItem?.label == "General" && window.attachedSheet === exceptionsSheet)
 precondition(exceptionsSheet.contentView === settings.exceptions.hostingView
-             && exceptionsSheet.frame.size == ExceptionsPane.size, "The pane fills the whole sheet.")
+             && exceptionsSheet.frame.width == ExceptionsPane.size.width
+             && exceptionsSheet.frame.height == max(ExceptionsPane.minimumHeight, min(ExceptionsPane.idealHeight(for: settings.exceptions.model),
+                                                    window.contentLayoutRect.height - ExceptionsPane.parentMargin)),
+             "The sheet fits its rows (\(exceptionsSheet.frame.size)).")
 precondition(exceptionsSheet.frame.height < content.frame.height, "The sheet fits inside the Settings window.")
 HiddenMode.verify("while the Exceptions sheet is open")
 // SwiftUI may bridge the `.defaultAction` Apply into an AppKit default button (macOS 13–15) or keep it to itself.

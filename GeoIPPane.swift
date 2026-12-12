@@ -22,8 +22,8 @@ final class GeoIPPaneModel: ObservableObject {
 
     private static let dateFormat: DateFormatter = {
         let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "dd.MM.yyyy HH:mm"
+        format.dateStyle = .short
+        format.timeStyle = .short
         return format
     }()
 
@@ -35,7 +35,7 @@ final class GeoIPPaneModel: ObservableObject {
 
     func show(_ store: GeoIPStore) {
         installed = store.database != nil
-        sizeText = installed ? String(format: "%.2f MB", Double(store.byteCount) / 1_000_000) : ""
+        sizeText = installed ? ByteCountFormatter.string(fromByteCount: Int64(store.byteCount), countStyle: .file) : ""
         source = store.source
         updatedText = store.updated.map(Self.dateFormat.string(from:)) ?? ""
         downloading = store.downloading
@@ -79,7 +79,7 @@ struct GeoIPPane: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     if !model.updatedText.isEmpty {
-                        LabeledContent("Last Updated") {
+                        LabeledContent("Last updated") {
                             Text(model.updatedText).foregroundStyle(.secondary)
                         }
                     }

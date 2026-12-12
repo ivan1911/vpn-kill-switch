@@ -53,7 +53,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let clock: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .none
-        formatter.dateFormat = "HH:mm"
+        formatter.timeStyle = .short
         return formatter
     }()
 
@@ -283,9 +283,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add(settingsLine, "Settings…", #selector(openSettings))
         settingsLine.image = nil
-        add(NSMenuItem(), "About", #selector(openAbout))
+        add(NSMenuItem(), "About VPN Kill Switch", #selector(openAbout))
         menu.addItem(.separator())
-        add(NSMenuItem(), "Quit", #selector(quitApp))
+        add(NSMenuItem(), "Quit VPN Kill Switch", #selector(quitApp))
         #if compiler(>=6.4)
         if #available(macOS 27, *) {
             for row in menu.items where !row.isSeparatorItem {
@@ -538,24 +538,22 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let action = status.state.menuAction
         var actionTitle = action.map { $0.rawValue + "…" } ?? ""
         var missingClientReason: String?
-        actionLine.action = #selector(changeGuard)
         actionLine.isHidden = action == nil
         actionSeparator.isHidden = action == nil
         let checkingClient = action == .install && selectedClient != nil && clientInstalled == nil
         if action == .install {
             if let selectedClient {
                 if checkingClient { checkInstallation() }
+                // Install stays visible but dimmed, with the reason under it: Settings cannot install the client.
                 if clientInstalled == false {
-                    actionTitle = selectedClient.name + " required…"
                     missingClientReason = "Install \(selectedClient.name) in Applications and connect it first."
-                    actionLine.action = #selector(openSettings)
                 }
             } else {
                 actionTitle = "Set Up VPN Server…"
             }
         }
         StatusMenuFeedback.setActionTitle(actionTitle, reason: missingClientReason, on: actionLine)
-        actionLine.isEnabled = action != nil && busy == nil && !checkingClient
+        actionLine.isEnabled = action != nil && busy == nil && !checkingClient && missingClientReason == nil
     }
 
     private func displayExternalIP() {
@@ -716,7 +714,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         DebugLog.write("menu.select settings")
-        settings.present(tab: .general)
+        settings.present()
     }
 
     @objc private func openAbout() {
