@@ -54,7 +54,7 @@ PY
 compile_arch() {
     arch=$1
     /usr/bin/xcrun swiftc -swift-version 5 -O -target "$arch-apple-macosx13.0" \
-        -framework AppKit ExceptionsView.swift VPNProfiles.swift SettingsWindow.swift VPNClient.swift Peer.swift MenuGlyph.swift Status.swift GuardConfirmation.swift StatusMenuFeedback.swift ExternalIP.swift GeoIP.swift Admin.swift main.swift "$tmp/Commands.swift" \
+        -framework AppKit -framework SwiftUI ExceptionsModel.swift ExceptionsPane.swift ExceptionsView.swift GeoIPPane.swift ProfilesPane.swift VPNProfiles.swift SettingsWindow.swift VPNClient.swift Peer.swift MenuGlyph.swift Status.swift GuardConfirmation.swift StatusMenuFeedback.swift ExternalIP.swift GeoIP.swift Admin.swift main.swift "$tmp/Commands.swift" \
         -o "$tmp/VPNKillSwitch-$arch"
 }
 case "${VPN_BUILD_ARCH:-universal}" in

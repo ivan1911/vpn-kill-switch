@@ -15,7 +15,7 @@ The service uses two PF anchors. The base anchor permits loopback, DHCP and the 
 
 The menu never parses the checker's English sentences. `Admin.swift` runs `check.sh --porcelain`, which prints stable `key=value` lines (`protection`, `tunnel`, `client`, `client-name`, `vpn`, `vpn-interface`, `direct`, `direct-waiting`, `problem`) with the same exit codes, and `Status.swift` reads only those keys. Add a new status as a key in `Guard/check.sh` (documented in its header) and in `Tests/Status`; leave Terminal prose free to change.
 
-The Exceptions tab in `ExceptionsView.swift` uses the checker for reads and address validation. `Guard/exceptions.sh` revalidates the list under the shared lock, rejects stale edits, writes root-owned preferences and reconciles the live service. The guard and checker read legacy 1.8.0 entries until the first app save. The guard fixtures exercise migration, offline saves, conflicts, rollback and clearing the last entry.
+The Exceptions tab keeps its state machine in `ExceptionsModel.swift` (the SwiftUI `ExceptionsPane.swift` renders it, and `ExceptionsView.swift` is the thin object the window and app delegate hold) and uses the checker for reads and address validation. `Guard/exceptions.sh` revalidates the list under the shared lock, rejects stale edits, writes root-owned preferences and reconciles the live service. The guard and checker read legacy 1.8.0 entries until the first app save. The guard fixtures exercise migration, offline saves, conflicts, rollback and clearing the last entry.
 
 The app, system service and Terminal commands have separate lifetimes. Quitting or replacing the menu app leaves the installed service running. Building a new installer leaves the copies in `~/.local/bin` as they were. Compare those copies with `Commands/` when diagnosing different behavior from Terminal and the menu.
 
@@ -54,9 +54,12 @@ Run these blocks from the project root. For shell changes, regenerate the standa
 
 Each Swift suite has a separate `main.swift`. Compile it with its production dependencies. The Settings suite opens a test window and uses isolated preferences. The GuardConfirmation suite drives native modal alerts with keyboard and button input. The VPNEvents harness runs the real monitor loop against a fixture checker.
 
+Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The GUI suites (Settings, GuardConfirmation, MenuFeedback) then show no window, sheet, alert or menu-bar item and never activate the app, so they take no keyboard focus; screenshots render the same. Without it they open visible windows as before. `Tests/HiddenGUI.swift` holds the shared switch and the checks that nothing became visible.
+
 ```sh
 (
     set -eu
+    export VPN_TESTS_HIDDEN=1 # remove this line to watch the windows
     test_dir=$(mktemp -d)
     trap 'rm -rf "$test_dir"' EXIT
     run_suite() {
@@ -67,17 +70,17 @@ Each Swift suite has a separate `main.swift`. Compile it with its production dep
     }
     run_suite Status Status.swift
     run_suite ExternalIP Status.swift ExternalIP.swift
-    run_suite MenuFeedback StatusMenuFeedback.swift
-    run_suite GuardConfirmation Status.swift GuardConfirmation.swift
+    run_suite MenuFeedback StatusMenuFeedback.swift Tests/HiddenGUI.swift
+    run_suite GuardConfirmation Status.swift GuardConfirmation.swift Tests/HiddenGUI.swift
     run_suite GeoIP GeoIP.swift
     run_suite DebugLog Admin.swift
     run_suite Mutation Admin.swift Status.swift
     run_suite VPNEvents Admin.swift Status.swift
-    run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsView.swift VPNProfiles.swift SettingsWindow.swift
+    run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsModel.swift ExceptionsPane.swift ExceptionsView.swift GeoIPPane.swift ProfilesPane.swift VPNProfiles.swift SettingsWindow.swift Tests/HiddenGUI.swift
 )
 ```
 
-For a visual change, run the compiled Settings suite with an existing output directory and `light` or `dark` as its arguments. Use separate directories for the two appearances because each run writes the same filenames. Inspect the screenshots of the three panes and About at their normal window widths. The GeoIP suite accepts a real `geoip.dat` path for an additional offline lookup. `Tests/Monitor/main.swift` prints a monitor command for a supplied snapshot path, PID and lease path. Use VPNEvents for the automated monitor check.
+For a visual change, run the compiled Settings suite with an existing output directory and `light` or `dark` as its arguments. Use separate directories for the two appearances because each run writes the same filenames. The hidden mode above also renders them; no window needs to be visible. Inspect the screenshots of the three panes and About at their normal window widths. The GeoIP suite accepts a real `geoip.dat` path for an additional offline lookup. `Tests/Monitor/main.swift` prints a monitor command for a supplied snapshot path, PID and lease path. Use VPNEvents for the automated monitor check.
 
 ## Verify the release artifact
 

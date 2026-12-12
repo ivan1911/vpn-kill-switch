@@ -1,6 +1,8 @@
 // Run as an AppKit executable in a graphical session. The save callback is a
 // test double so this exercises the window without requesting rights or touching pf.
 import AppKit
+import Combine
+import SwiftUI
 
 enum Commands {
     static var check = try! String(contentsOfFile: "Scripts/check.sh", encoding: .utf8)
@@ -12,8 +14,35 @@ func descendants(_ view: NSView) -> [NSView] {
     [view] + view.subviews.flatMap(descendants)
 }
 
+let logHome = FileManager.default.temporaryDirectory.appendingPathComponent("vpn-ks-settings-" + UUID().uuidString)
+try FileManager.default.createDirectory(at: logHome, withIntermediateDirectories: true)
+setenv("CFFIXED_USER_HOME", logHome.path, 1)
+precondition(DebugLog.fileURL.resolvingSymlinksInPath().path.hasPrefix(logHome.resolvingSymlinksInPath().path + "/"),
+             "Debug logging tests must not touch the real journal.")
+HiddenMode.install()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+// A native alert sheet cannot stay invisible and activates the app, so hidden runs hand it to the test,
+// whose buttons report their response through the same completion handler.
+var pendingAlert: NSAlert?
+final class AlertButtons: NSObject {
+    let alert: NSAlert, done: (NSApplication.ModalResponse) -> Void
+    init(_ alert: NSAlert, _ done: @escaping (NSApplication.ModalResponse) -> Void) { self.alert = alert; self.done = done }
+    @objc func clicked(_ button: NSButton) {
+        pendingAlert = nil
+        done(NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + alert.buttons.firstIndex(of: button)!))
+    }
+}
+var alertButtons: AlertButtons?
+if HiddenMode.enabled {
+    Presentation.activateApp = {}
+    Presentation.showSheet = { alert, _, done in
+        let target = AlertButtons(alert, done)
+        alertButtons = target
+        alert.buttons.forEach { $0.target = target; $0.action = #selector(AlertButtons.clicked(_:)) }
+        pendingAlert = alert
+    }
+}
 if CommandLine.arguments.count == 3 {
     let mode = CommandLine.arguments[2]
     precondition(mode == "light" || mode == "dark", "Screenshot appearance must be light or dark.")
@@ -28,6 +57,8 @@ defer {
     preferences.removePersistentDomain(forName: suite)
     legacyPreferences.removePersistentDomain(forName: legacySuite)
     try? FileManager.default.removeItem(at: geoIPDirectory)
+    try? FileManager.default.removeItem(at: logHome)
+    UserDefaults.standard.removeObject(forKey: "VPNKillSwitchDebugLogging")
 }
 var savedConfiguration: VPNConfiguration?
 let geoIP = GeoIPStore(directory: geoIPDirectory)
@@ -35,6 +66,7 @@ var exceptionList = "192.168.0.0/16"
 let settings = SettingsWindow(readConfiguration: { savedConfiguration }, installedClients: { [.happPlus] },
                               readExceptions: { exceptionList }, geoIP: geoIP, preferences: preferences)
 settings.present()
+HiddenMode.verify("after opening Settings")
 let window = settings.window!
 let content = window.contentView!
 content.layoutSubtreeIfNeeded()
@@ -61,67 +93,39 @@ func selectPaneWithKeyboard(_ index: Int) {
     precondition(toolbar.selectedItemIdentifier == toolbar.items[index].itemIdentifier)
     precondition(tabs.selectedTabViewItem?.label == expectedPanes[index])
 }
-let controls = descendants(tabs.tabViewItems[0].view!)
-let details = controls.compactMap { $0 as? ProfileDetails }.first!
-precondition(!details.isHiddenOrHasHiddenAncestor && !controls.contains { $0.accessibilityLabel() == "Profile view" })
-let disclosure = controls.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Diagnostics" }!
-disclosure.performClick(nil)
-content.layoutSubtreeIfNeeded()
-let logging = controls.compactMap { $0 as? NSButton }.first { $0.title == "Debug Logging" }!
-let showLog = controls.compactMap { $0 as? NSButton }.first { $0.title == "Show in Finder" }!
-let logPath = controls.compactMap { $0 as? NSTextField }.first { $0.stringValue == DebugLog.fileURL.path }!
-let loggingFrame = alignmentFrame(logging)
-let showLogFrame = alignmentFrame(showLog)
-precondition(showLogFrame.minX > loggingFrame.maxX && abs(showLogFrame.midY - loggingFrame.midY) < 3)
-precondition(showLog.isEnabled == FileManager.default.fileExists(atPath: DebugLog.fileURL.path))
-precondition(logPath.isSelectable && !logPath.isEditable && !logPath.isHiddenOrHasHiddenAncestor)
-logPath.selectText(nil)
-let pathEditor = logPath.currentEditor() as! NSTextView
-pathEditor.selectAll(nil)
-let pathPasteboard = NSPasteboard.withUniqueName()
-precondition(pathEditor.writeSelection(to: pathPasteboard, types: pathEditor.writablePasteboardTypes))
-precondition(pathPasteboard.string(forType: .string) == DebugLog.fileURL.path)
-pathEditor.setSelectedRange((pathEditor.string as NSString).range(of: "debug.log", options: .backwards))
-pathPasteboard.clearContents()
-precondition(pathEditor.writeSelection(to: pathPasteboard, types: pathEditor.writablePasteboardTypes))
-precondition(pathPasteboard.string(forType: .string) == "debug.log")
-pathPasteboard.releaseGlobally()
-disclosure.performClick(nil)
+let model = settings.profilesPane
+precondition(tabs.tabViewItems[0].view is NSHostingView<ProfilesPane>)
+func waitUntil(line: UInt = #line, _ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(3)
+    while !condition() && Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    precondition(condition(), "The state should settle (line \(line)).")
+}
+func waitForSheet(_ open: Bool, line: UInt = #line) {
+    waitUntil(line: line) { (window.attachedSheet != nil) == open }
+}
+let logFile = FileManager.default
+precondition(!DebugLog.isEnabled && !model.debugLogging && !model.logExists)
+model.setDebugLogging(true)
+precondition(DebugLog.isEnabled && model.debugLogging && model.logExists && logFile.fileExists(atPath: DebugLog.fileURL.path))
+model.setDebugLogging(false)
+precondition(!DebugLog.isEnabled && !model.debugLogging && model.logExists)
+try logFile.removeItem(at: DebugLog.fileURL)
+model.refreshDiagnostics()
+precondition(!model.logExists)
 selectPaneWithKeyboard(1)
 selectPaneWithKeyboard(0)
 selectPaneWithKeyboard(2)
 precondition(window.defaultButtonCell == nil)
-let geo = descendants(tabs.selectedTabViewItem!.view!)
-let source = geo.compactMap { $0 as? NSTextField }.first { $0.isEditable }!
-let download = geo.compactMap { $0 as? NSButton }.first { $0.title == "Download Database" }!
-let reload = geo.compactMap { $0 as? NSButton }.first { $0.title == "Update Installed Database" }
-let geoLabels = geo.compactMap { $0 as? NSTextField }
-precondition(geoLabels.contains { $0.stringValue == "No Database Installed" && !$0.isHiddenOrHasHiddenAncestor })
-precondition(geoLabels.contains { $0.stringValue == "Click Download Database to show country flags beside the external IPv4." && !$0.isHiddenOrHasHiddenAncestor })
-precondition(!geoLabels.contains { $0.stringValue == "0.00 MB" && !$0.isHiddenOrHasHiddenAncestor })
+precondition(tabs.tabViewItems[2].view is NSHostingView<GeoIPPane>)
+let geo = settings.geoIPPane
+precondition(!geo.installed && geo.sizeText.isEmpty && geo.updatedText.isEmpty,
+             "Without a database there is no size or date to show.")
+precondition(GeoIPPaneModel.emptyTitle == "No Database Installed")
+precondition(GeoIPPaneModel.emptyHint == "Click Download Database to show country flags beside the external IPv4.")
 if CommandLine.arguments.count >= 2 {
     try captureWindow(window, named: "geoip-empty")
-}
-func alignmentFrame(_ view: NSView) -> NSRect {
-    view.superview!.convert(view.alignmentRect(forFrame: view.frame), to: content)
-}
-func geoMessageFrame(_ message: String) -> NSRect {
-    let label = geo.compactMap { $0 as? NSTextField }.first { $0.stringValue == message }!
-    precondition(!label.isHiddenOrHasHiddenAncestor)
-    content.layoutSubtreeIfNeeded()
-    return alignmentFrame(label)
-}
-func verifyInlineGeoError(_ message: String) {
-    let warning = geo.compactMap { $0 as? NSImageView }.first {
-        !$0.isHiddenOrHasHiddenAncestor && $0.image != nil
-    }
-    precondition(warning != nil, "The inline GeoIP error should show a warning symbol.")
-    let errorFrame = geoMessageFrame(message)
-    let sourceFrame = alignmentFrame(source)
-    let gap = sourceFrame.minY - errorFrame.maxY
-    precondition(gap > 0 && gap <= 10, "The GeoIP error should appear directly below Database URL.")
-    precondition(abs(alignmentFrame(warning!).minX - sourceFrame.minX) < 1 && errorFrame.minX > alignmentFrame(warning!).maxX && abs(errorFrame.maxX - sourceFrame.maxX) < 1,
-                 "The GeoIP error \(errorFrame) should span the Database URL field \(sourceFrame).")
 }
 // Exception reads and validations run on a background queue and answer on the
 // main queue, so spin the run loop until the view is idle instead of sleeping.
@@ -139,22 +143,147 @@ func waitForGeoIPDownload() {
     }
     precondition(!geoIP.downloading, "The injected download should finish.")
 }
+// The Exceptions pane is SwiftUI around AppKit row fields. `Pane` drives a hosted pane the way the user does:
+// real field editors, key events and mouse events sent through the app's event loop, so local monitors see them.
+enum PaneKey {
+    case tab, backtab, ret, delete, escape
+    var code: UInt16 {
+        switch self {
+        case .tab, .backtab: return 48
+        case .ret: return 36
+        case .delete: return 51
+        case .escape: return 53
+        }
+    }
+    var characters: String {
+        switch self {
+        case .tab: return "\t"
+        case .backtab: return "\u{19}"
+        case .ret: return "\r"
+        case .delete: return "\u{7f}"
+        case .escape: return "\u{1b}"
+        }
+    }
+    var modifiers: NSEvent.ModifierFlags { self == .backtab ? .shift : [] }
+}
+/// Runs the real event loop for a while: queued events are dequeued and sent, timers, queues and SwiftUI updates run.
+func spin(_ seconds: TimeInterval = 0.2) {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if let event = NSApp.nextEvent(matching: .any, until: min(end, Date().addingTimeInterval(0.02)), inMode: .default, dequeue: true) {
+            NSApp.sendEvent(event)
+        }
+    }
+}
+var paneEventNumber = 1000
+final class Pane {
+    let view: ExceptionsView
+    let window: NSWindow
+    var model: ExceptionsModel { view.model }
+    init(_ view: ExceptionsView, in window: NSWindow) {
+        self.view = view
+        self.window = window
+    }
+    var table: NSTableView { descendants(view.hostingView).compactMap { $0 as? NSTableView }.first! }
+    /// Every row field in list order. The last one is the new-exception field. Empty until SwiftUI has built the list.
+    var fields: [RowTextField] {
+        guard let table = descendants(view.hostingView).compactMap({ $0 as? NSTableView }).first else { return [] }
+        return RowEditing.fields(in: table).compactMap { $0 as? RowTextField }.sorted { table.row(for: $0) < table.row(for: $1) }
+    }
+    var rowFields: [RowTextField] { Array(fields.dropLast()) }
+    var newField: RowTextField { fields.last! }
+    var editor: NSTextView? { window.firstResponder as? NSTextView }
+    var editingField: RowTextField? { editor?.delegate as? RowTextField }
+    /// Waits until SwiftUI shows the model: one field per row plus the new-exception field, with the model's texts.
+    func sync(line: UInt = #line) {
+        waitUntil(line: line) {
+            let rows = rowFields
+            return rows.count == model.rows.count && fields.count == model.rows.count + 1
+                && zip(rows, model.rows).allSatisfy { $0.currentEditor() != nil || $0.stringValue == $1 }
+                && (newField.currentEditor() != nil || newField.stringValue == model.pendingInput)
+        }
+    }
+    /// Starts editing a row, as a click on its text does.
+    @discardableResult func edit(_ row: Int, line: UInt = #line) -> NSTextView {
+        sync(line: line)
+        window.makeFirstResponder(rowFields[row])
+        // Leaving the previous editor starts a check. Editing resumes when it ends.
+        waitUntil(line: line) { !self.model.isChecking }
+        if editingField !== rowFields[row] { window.makeFirstResponder(rowFields[row]) }
+        precondition(editingField === rowFields[row], "The row should be editing (line \(line)).")
+        return editor!
+    }
+    func type(_ text: String) {
+        let editor = self.editor!
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+    }
+    /// Types into the new-exception field.
+    func enter(_ text: String, line: UInt = #line) {
+        sync(line: line)
+        window.makeFirstResponder(newField)
+        precondition(editingField === newField, "The new-exception field should be editing (line \(line)).")
+        type(text)
+    }
+    func keyEvent(_ key: PaneKey, _ type: NSEvent.EventType = .keyDown) -> NSEvent {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: key.modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: window.windowNumber, context: nil, characters: key.characters,
+                         charactersIgnoringModifiers: key.characters, isARepeat: false, keyCode: key.code)!
+    }
+    func press(_ key: PaneKey) {
+        NSApp.postEvent(keyEvent(key), atStart: false)
+        NSApp.postEvent(keyEvent(key, .keyUp), atStart: false)
+        spin(0.2)
+    }
+    func click(at point: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            paneEventNumber += 1
+            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers,
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, eventNumber: paneEventNumber, clickCount: 1,
+                                               pressure: type == .leftMouseUp ? 0 : 1)!, atStart: false)
+        }
+        spin(0.2)
+    }
+    func center(of field: NSView) -> NSPoint {
+        let frame = field.convert(field.bounds, to: nil)
+        return NSPoint(x: frame.midX, y: frame.midY)
+    }
+    /// A point inside a row but left of its text: the selection margin the `List` keeps for itself.
+    func margin(of row: Int) -> NSPoint {
+        let rect = table.rect(ofRow: row)
+        return table.convert(NSPoint(x: rect.minX + 12, y: rect.midY), to: nil)
+    }
+    /// A point of the pane that belongs to no row: below the form's last control.
+    var blankPoint: NSPoint { NSPoint(x: 300, y: 4) }
+}
 
-precondition(source.stringValue == geoIP.source)
-precondition(!download.isHiddenOrHasHiddenAncestor && download.isEnabled && (reload?.isHidden ?? true))
-source.stringValue = "http://insecure.example/database"
-download.performClick(nil)
-verifyInlineGeoError("Enter an HTTPS database URL.")
+DebugLog.isEnabled = true
+var geoIPChanges = 0
+settings.onGeoIPChange = { geoIPChanges += 1 }
+precondition(geo.url == geoIP.source)
+precondition(geo.canDownload && geo.fieldEnabled && !geo.canUpdate && geo.error.isEmpty && geo.progress.isEmpty)
+geo.url = "http://insecure.example/database"
+geo.download()
+precondition(!geoIP.downloading && !geo.downloading && geo.error == "Enter an HTTPS database URL.",
+             "An invalid URL is refused without a download.")
+precondition(geoIPChanges == 1 && geo.canDownload && geo.fieldEnabled)
 
 let installedSource = "https://example.invalid/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
 // A V2Ray country record for DE with one IPv4 prefix, 192.0.2.0/24.
 let database = Data([0x0a, 14, 0x0a, 2, 0x44, 0x45, 0x12, 8, 0x0a, 4, 192, 0, 2, 0, 0x10, 24])
 geoIP.update(from: installedSource) { _ in database }
 waitForGeoIPDownload()
-precondition(geoIP.database?.country(for: "192.0.2.1") == "DE" && source.stringValue == installedSource)
-precondition(!download.isHiddenOrHasHiddenAncestor && download.isEnabled,
+precondition(geoIP.database?.country(for: "192.0.2.1") == "DE", "The downloaded database should answer lookups.")
+precondition(geo.url == installedSource, "The field follows the store (\(geo.url)).")
+precondition(geoIPChanges >= 3, "The menu flag should refresh when the database changes.")
+precondition(geo.installed && GeoIPPaneModel.fileName == "geoip.dat" && geo.sizeText == "0.00 MB"
+             && geo.source == installedSource && geo.error.isEmpty,
+             "The installed database shows its name, size and source.")
+precondition(geo.updatedText.range(of: #"^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$"#, options: .regularExpression) != nil,
+             "Last Updated uses dd.MM.yyyy HH:mm.")
+precondition(geo.canDownload && geo.canUpdate && geo.fieldEnabled,
              "Download Database should be available when the installed URL is unchanged.")
-precondition(reload?.isHiddenOrHasHiddenAncestor == false && reload?.isEnabled == true)
 if CommandLine.arguments.count >= 2 {
     try captureWindow(window, named: "geoip")
 }
@@ -163,21 +292,40 @@ let downloadError = "Download failed. Check the URL and your connection."
 geoIP.update(from: installedSource) { _ in
     throw NSError(domain: suite, code: 1, userInfo: [NSLocalizedDescriptionKey: downloadError])
 }
-precondition(!download.isHiddenOrHasHiddenAncestor && !download.isEnabled && reload?.isEnabled == false && !source.isEnabled)
-let progressFrame = geoMessageFrame("Downloading…")
-let downloadingButtonFrame = alignmentFrame(download)
-precondition(abs(progressFrame.midY - downloadingButtonFrame.midY) < 1, "Progress should stay beside Download Database.")
+precondition(geo.downloading && !geo.canDownload && !geo.canUpdate && !geo.fieldEnabled && geo.progress == "Downloading…" && geo.error.isEmpty)
+geo.download()
+geo.update()
+precondition(geo.downloading, "A second download must not start while one runs.")
 waitForGeoIPDownload()
-verifyInlineGeoError(downloadError)
-precondition(geoIP.database?.country(for: "192.0.2.1") == "DE" && source.stringValue == installedSource)
+precondition(geo.error == downloadError && geo.progress.isEmpty && !geo.downloading)
+precondition(geoIP.database?.country(for: "192.0.2.1") == "DE" && geo.installed && geo.url == installedSource,
+             "A failed update keeps the installed database.")
 if CommandLine.arguments.count >= 2 {
     try captureWindow(window, named: "geoip-failed")
 }
-precondition(!download.isHiddenOrHasHiddenAncestor && download.isEnabled && reload?.isEnabled == true && source.isEnabled)
+precondition(geo.canDownload && geo.canUpdate && geo.fieldEnabled)
+
+// Typing survives store notifications.
+geo.type("https://example.invalid/typed/geoip.dat")
+geoIP.update(from: "http://insecure.example/x")
+precondition(geo.url == "https://example.invalid/typed/geoip.dat", "An edited URL survives store changes.")
+precondition(geoIP.source == installedSource && geo.url == "https://example.invalid/typed/geoip.dat")
+let journal = try String(contentsOf: DebugLog.fileURL, encoding: .utf8)
+for event in ["settings.geoip.select action=download", "settings.geoip.select action=update",
+              "settings.geoip.skipped reason=invalid-url", "settings.geoip.skipped reason=busy",
+              "settings.geoip.result outcome=failed"] {
+    precondition(journal.contains(event), "The journal should contain \(event).")
+}
+DebugLog.isEnabled = false
+settings.onGeoIPChange = nil
 
 settings.present(tab: .server)
 content.layoutSubtreeIfNeeded()
-precondition(details.list.numberOfRows == 0)
+precondition(model.rows.isEmpty)
+if CommandLine.arguments.count >= 2 {
+    window.makeKeyAndOrderFront(nil)
+    try captureWindow(window, named: "server-empty")
+}
 let shadowrocketRule = "pass out quick inet proto tcp from any to 203.0.113.7 port 443 flags any no state"
 let happPlusRule = "pass out quick inet proto udp from any to 198.51.100.123 port 8443 no state"
 let legacy = VPNConfiguration(rules: shadowrocketRule)!
@@ -203,52 +351,57 @@ precondition(VPNConfiguration(rules: shadowrocketRule + "\n#\tclient shadowrocke
 precondition(VPNConfiguration(rules: shadowrocketRule + "\n# endpoint") == nil)
 precondition(Peer(address: "203.0.113.7\0.example", port: "443", transport: "tcp") == nil)
 
-func selectProfile(_ row: Int) {
-    details.list.selectRowIndexes([row], byExtendingSelection: false)
-}
 func activateProfile(_ row: Int) {
-    selectProfile(row)
-    details.activate.performClick(nil)
+    precondition(model.canActivate(model.rows[row]))
+    model.activate(model.rows[row])
 }
 func isActive(_ row: Int) -> Bool {
-    let cell = details.list.view(atColumn: 0, row: row, makeIfNecessary: true)!
-    return descendants(cell).compactMap { $0 as? NSImageView }.contains { $0.image != nil }
+    model.isActive(model.rows[row])
 }
 
-func waitForSheetToClose() {
-    let deadline = Date().addingTimeInterval(3)
-    repeat {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-    } while window.attachedSheet != nil && Date() < deadline
-    precondition(window.attachedSheet == nil)
+func addProfile(name: String, ip: String, port: String, transport: Transport = .tcp, save: Bool = true) {
+    model.beginAdd()
+    waitForSheet(true)
+    precondition(model.sheetTitle == "Add Server" && model.commitTitle == "Save" && !model.canCommit)
+    precondition(model.draft?.client == .happPlus, "The only installed client should be preselected.")
+    model.draft!.name = name
+    model.draft!.address = ip
+    model.draft!.port = port
+    model.draft!.transport = transport
+    precondition(model.canCommit == save)
+    if save { model.commit() } else { model.cancel() }
+    waitForSheet(false)
 }
 
-func addProfile(name: String, ip: String, port: String, transport: Int = 0, save: Bool = true) {
-    details.add.performClick(nil)
-    let sheet = window.attachedSheet!
-    let views = descendants(sheet.contentView!)
-    let fields = views.compactMap { $0 as? NSTextField }.filter { $0.isEditable }
-    for (placeholder, text) in [("Profile name", name), ("IPv4 address", ip), ("1–65535", port)] {
-        let field = fields.first { $0.placeholderString == placeholder }!
-        field.stringValue = text
-        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
-    }
-    let segment = views.compactMap { $0 as? NSSegmentedControl }.first!
-    segment.selectedSegment = transport
-    _ = segment.sendAction(segment.action, to: segment.target)
-    let buttons = views.compactMap { $0 as? NSButton }
-    let commit = buttons.first { $0.title == "Save" || $0.title == "Save and Apply" }!
-    precondition(commit.isEnabled == save)
-    (save ? commit : buttons.first { $0.title == "Cancel" }!).performClick(nil)
-    waitForSheetToClose()
+func editProfile(_ row: Int, _ change: (inout ProfileDraft) -> Void) {
+    model.beginEdit(model.rows[row])
+    waitForSheet(true)
+    precondition(model.sheetTitle == "Edit “\(model.rows[row].name)”" && !model.canCommit)
+    change(&model.draft!)
+}
+func commitEdit() {
+    precondition(model.canCommit)
+    model.commit()
+    waitForSheet(false)
 }
 
 addProfile(name: "Invalid", ip: "127.0.0.1", port: "443", save: false)
 addProfile(name: "Amsterdam", ip: "203.0.113.10", port: "443")
-addProfile(name: "Duplicate", ip: "203.0.113.10", port: "443", save: false)
+model.beginAdd()
+waitForSheet(true)
+model.draft!.name = "Duplicate"
+model.draft!.address = "203.0.113.10"
+model.draft!.port = "443"
+precondition(model.isDuplicate && !model.canCommit && model.hint == "This server is already saved for this VPN client.")
+HiddenMode.verify("while the add-server sheet is open")
+if CommandLine.arguments.count >= 2 { try captureWindow(window.attachedSheet!, named: "server-add-duplicate") }
+model.draft!.client = nil
+precondition(!model.isDuplicate && !model.canCommit)
+model.cancel()
+waitForSheet(false)
 addProfile(name: "Frankfurt", ip: "198.51.100.20", port: "8443")
-addProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: 1)
-precondition(details.list.numberOfRows == 3 && savedConfiguration == nil)
+addProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: .udp)
+precondition(model.rows.count == 3 && savedConfiguration == nil)
 var pending: VPNConfiguration?
 settings.onApply = { pending = $0 }
 func finishSwitch(ok: Bool, cancelled: Bool = false) {
@@ -258,7 +411,9 @@ func finishSwitch(ok: Bool, cancelled: Bool = false) {
     pending = nil
 }
 activateProfile(0)
-precondition(!details.add.isEnabled && !isActive(0))
+precondition(model.busy && !isActive(0))
+model.beginAdd()
+precondition(model.draft == nil, "Adding should be refused while an operation is running.")
 finishSwitch(ok: true)
 precondition(isActive(0))
 for cancelled in [true, false] {
@@ -269,13 +424,14 @@ for cancelled in [true, false] {
 activateProfile(1)
 finishSwitch(ok: true)
 precondition(!isActive(0) && isActive(1))
-selectProfile(1)
-details.editor!.address.stringValue = "198.51.100.21"
-details.editor!.update()
-details.save.performClick(nil)
+editProfile(1) { $0.address = "198.51.100.21" }
+precondition(model.editsActiveEndpoint && model.commitTitle == "Save and Apply")
+precondition(settings.unappliedDraftServer(for: .happPlus) == "198.51.100.20:8443/TCP" && settings.unappliedDraftServer(for: .shadowrocket) == nil)
+commitEdit()
 precondition(pending?.peer.address == "198.51.100.21")
 finishSwitch(ok: false)
-precondition(isActive(1) && details.list.numberOfRows == 3)
+precondition(isActive(1) && model.rows.count == 3 && model.rows[1].fields.address == "198.51.100.20")
+precondition(settings.unappliedDraftServer(for: .happPlus) == nil)
 activateProfile(0)
 finishSwitch(ok: true)
 let persisted = ServerProfiles(preferences: preferences, configuration: nil)
@@ -297,52 +453,84 @@ settings.reloadIfClean()
 precondition((0..<4).allSatisfy { !isActive($0) })
 activateProfile(0)
 finishSwitch(ok: true)
-selectProfile(3)
-details.remove.performClick(nil)
-precondition(details.list.numberOfRows == 3)
-details.list.selectRowIndexes([1], byExtendingSelection: false)
-precondition(details.editor?.name.stringValue == "Frankfurt" && savedConfiguration?.peer.address == "203.0.113.10")
-details.editor!.address.stringValue = "198.51.100.20"
-details.editor!.update()
-if CommandLine.arguments.count >= 2 { try captureWindow(window, named: "server-details") }
-details.editor!.port.stringValue = "8444"
-details.editor!.update()
-precondition(details.save.isEnabled && !details.activate.isEnabled)
-details.list.selectRowIndexes([2], byExtendingSelection: false)
-details.list.selectRowIndexes([1], byExtendingSelection: false)
-precondition(details.editor!.port.stringValue == "8444")
-details.save.performClick(nil)
+precondition(!model.canRemove(model.rows[0]) && model.canRemove(model.rows[3]))
+model.remove(model.rows[0])
+precondition(model.rows.count == 4 && isActive(0))
+model.remove(model.rows[3])
+precondition(model.rows.count == 3 && model.rows.map(\.name) == ["Amsterdam", "Frankfurt", "Helsinki"])
+editProfile(0) { $0.name = "Amsterdam" }
+precondition(!model.canRemoveEdited)
+model.cancel()
+waitForSheet(false)
+editProfile(1) { _ in }
+precondition(model.draft?.name == "Frankfurt" && savedConfiguration?.peer.address == "203.0.113.10")
+precondition(model.canRemoveEdited && !model.editsActiveEndpoint)
+model.draft!.address = "198.51.100.20"
+precondition(!model.canCommit)
+HiddenMode.verify("while the server details sheet is open")
+if CommandLine.arguments.count >= 2 { try captureWindow(window.attachedSheet!, named: "server-details") }
+model.draft!.port = "8444"
+precondition(model.canCommit && model.commitTitle == "Save" && settings.unappliedDraftServer(for: .happPlus) == nil)
+commitEdit()
 precondition(pending == nil && savedConfiguration?.peer.address == "203.0.113.10")
 precondition(ServerProfiles(preferences: preferences, configuration: nil).rows[1].fields.port == "8444")
-details.activate.performClick(nil)
-precondition(pending?.peer.port == 8444 && !details.add.isEnabled)
+activateProfile(1)
+precondition(pending?.peer.port == 8444 && model.busy)
 finishSwitch(ok: false, cancelled: true)
-precondition(details.activate.isEnabled && isActive(0))
-details.activate.performClick(nil)
+precondition(model.canActivate(model.rows[1]) && isActive(0))
+activateProfile(1)
 finishSwitch(ok: true)
-precondition(!details.activate.isEnabled && !details.remove.isEnabled && isActive(1))
-details.editor!.port.stringValue = "8445"
-details.editor!.update()
-precondition(details.save.title == "Save and Apply")
-details.save.performClick(nil)
+precondition(!model.canActivate(model.rows[1]) && !model.canRemove(model.rows[1]) && isActive(1))
+editProfile(1) { $0.port = "8445" }
+precondition(model.commitTitle == "Save and Apply")
+commitEdit()
 finishSwitch(ok: false)
-precondition(details.save.isEnabled && details.editor?.port.stringValue == "8445")
-details.save.performClick(nil)
+precondition(model.rows[1].fields.port == "8444" && savedConfiguration?.peer.port == 8444 && model.messageIsError)
+editProfile(1) { $0.port = "8445" }
+commitEdit()
 finishSwitch(ok: true)
-precondition(savedConfiguration?.peer.port == 8445 && !details.save.isEnabled)
+precondition(savedConfiguration?.peer.port == 8445 && model.rows[1].fields.port == "8445")
+model.beginEdit(model.rows[1])
+waitForSheet(true)
+precondition(!model.canCommit)
+model.cancel()
+waitForSheet(false)
+model.beginAdd()
+waitForSheet(true)
+settings.setBusy(true)
+model.draft!.name = "Late"
+model.draft!.address = "192.0.2.99"
+model.draft!.port = "443"
+precondition(model.canCommit)
+model.commit()
+waitForSheet(false)
+precondition(model.rows.count == 3 && model.messageIsError
+             && model.message == "Another operation is in progress. Reopen the server when it finishes.")
+settings.setBusy(false)
 activateProfile(0)
 finishSwitch(ok: true)
 settings.present(tab: .exceptions)
 settle()
 content.layoutSubtreeIfNeeded()
+precondition(tabs.tabViewItems[1].view === settings.exceptions.hostingView)
+precondition(tabs.tabViewItems[1].view is NSHostingView<ExceptionsPane>)
+precondition(window.defaultButtonCell == nil, "Apply is the SwiftUI default action, not the window's default button.")
+let ex = settings.exceptions.model
+let sp = Pane(settings.exceptions, in: window)
+// An empty list shows its guidance and still accepts a new entry.
 let emptyExceptions = ExceptionsView(read: { "" })
 emptyExceptions.refreshIfClean()
 settle(emptyExceptions)
-let emptyControls = descendants(emptyExceptions)
-let emptyMessage = emptyControls.compactMap { $0 as? NSTextField }.first {
-    $0.stringValue == "No exceptions. Localhost is always allowed."
-}
-precondition(emptyMessage?.isHiddenOrHasHiddenAncestor == false, "An empty list should show guidance.")
+precondition(emptyExceptions.model.showsEmptyHint && emptyExceptions.model.rows.isEmpty && emptyExceptions.model.canEdit,
+             "An empty list should show guidance.")
+let emptyHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 424), styleMask: [.titled], backing: .buffered, defer: false)
+emptyHost.contentView = emptyExceptions.hostingView
+emptyHost.makeKeyAndOrderFront(nil)
+let emptyPane = Pane(emptyExceptions, in: emptyHost)
+emptyPane.sync()
+precondition(emptyPane.fields.count == 1 && emptyPane.newField.isEnabled, "Only the new-exception field is left.")
+emptyHost.contentView = NSView()
+emptyHost.close()
 let realChecker = Commands.check
 Commands.check = "echo 'The exception preferences are malformed.' >&2; exit 1"
 let broken = ExceptionsView()
@@ -350,18 +538,15 @@ var unexpectedProtectedReads = 0
 broken.onReadProtected = { _ in unexpectedProtectedReads += 1 }
 broken.refreshIfClean()
 settle(broken)
-let brokenControls = descendants(broken)
-precondition(brokenControls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("malformed") })
-let retryBroken = brokenControls.compactMap { $0 as? NSButton }.first { $0.title == "Reload" }!
-precondition(!retryBroken.isHidden)
-retryBroken.performClick(nil)
+precondition(broken.model.messageIsError && broken.model.message.contains("malformed"))
+precondition(broken.model.showsReload && broken.model.reloadTitle == "Reload" && broken.model.saved == nil)
+broken.model.reload()
 settle(broken)
-precondition(unexpectedProtectedReads == 0 && !retryBroken.isHidden)
+precondition(unexpectedProtectedReads == 0 && broken.model.showsReload)
 Commands.check = "echo 203.0.113.0/24"
-retryBroken.performClick(nil)
+broken.model.reload()
 settle(broken)
-precondition(retryBroken.isHidden)
-precondition(brokenControls.compactMap { $0 as? NSTableView }.first!.numberOfRows == 1)
+precondition(!broken.model.showsReload && broken.model.rows == ["203.0.113.0/24"])
 Commands.check = "echo 'Administrator access is needed to read exceptions.' >&2; exit 77"
 let restricted = ExceptionsView()
 var protectedReads = 0
@@ -372,113 +557,101 @@ restricted.onReadProtected = { completion in
 restricted.refreshIfClean()
 settle(restricted)
 precondition(protectedReads == 0)
-let restrictedControls = descendants(restricted)
-let protectedRead = restrictedControls.compactMap { $0 as? NSButton }.first { $0.title == "Read with Administrator Access…" }!
-precondition(!protectedRead.isHidden)
-protectedRead.performClick(nil)
+precondition(restricted.model.showsReload && restricted.model.reloadTitle == "Read with Administrator Access…")
+restricted.model.reload()
 settle(restricted)
-precondition(protectedRead.isHidden)
-precondition(protectedReads == 1 && restrictedControls.compactMap { $0 as? NSTableView }.first!.numberOfRows == 1)
+precondition(!restricted.model.showsReload)
+precondition(protectedReads == 1 && restricted.model.rows == ["192.168.0.0/16"])
 Commands.check = realChecker
-let exceptionControls = descendants(settings.exceptions)
-let list = exceptionControls.compactMap { $0 as? NSTableView }.first!
-let buttons = exceptionControls.compactMap { $0 as? NSButton }
-let addException = buttons.first { $0.accessibilityLabel() == "Add exception" }!
-let removeException = buttons.first { $0.accessibilityLabel() == "Remove selected exceptions" }!
-func exceptionButton(_ title: String) -> NSButton {
-    exceptionControls.compactMap { $0 as? NSButton }.first { $0.title == title }!
-}
-precondition(addException.toolTip == "Add exception" && removeException.toolTip == "Remove selected exceptions")
-precondition(!addException.isBordered && !removeException.isBordered && !removeException.isEnabled)
-let input = exceptionControls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "New exception" }!
-precondition(window.defaultButtonCell === exceptionButton("Apply").cell && !addException.isEnabled)
-precondition(buttons.filter { $0.title == "Reload" || $0.title == "Read with Administrator Access…" }.allSatisfy(\.isHidden))
-func enterException(_ value: String) {
-    window.makeFirstResponder(input)
-    let editor = window.firstResponder as! NSTextView
-    editor.selectAll(nil)
-    editor.insertText(value, replacementRange: editor.selectedRange())
-}
-precondition(list.numberOfRows == 1 && list.visibleRect.height > 50)
-list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-window.makeFirstResponder(list)
-content.layoutSubtreeIfNeeded()
-let selectedCell = list.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSTableCellView
-let selectedLabel = selectedCell.textField!
-let labelInTable = selectedLabel.convert(selectedLabel.bounds, to: list)
-precondition(selectedLabel.stringValue == "192.168.0.0/16")
-precondition(labelInTable.width < list.bounds.width / 2, "The editor should fit the address")
-precondition(abs(labelInTable.midY - list.rect(ofRow: 0).midY) <= 1, "Center the address vertically inside its selection")
-func clickAddress(_ row: Int) -> NSTextView {
-    let rect = list.rect(ofRow: row)
-    let location = list.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
-    let click = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
-                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-    window.sendEvent(click)
-    precondition(list.selectedRow == row)
-    return window.firstResponder as! NSTextView
-}
+sp.sync()
+precondition(ex.rows == ["192.168.0.0/16"] && ex.canEdit && !ex.canAdd && !ex.canRemove && !ex.canApply && !ex.showsReload)
+precondition(sp.fields.count == 2 && sp.rowFields[0].stringValue == "192.168.0.0/16" && sp.newField.stringValue.isEmpty)
+precondition(sp.newField.placeholderAttributedString?.string == "IPv4, CIDR or 192.168.*")
+precondition(sp.rowFields[0].accessibilityLabel() == "Exception address" && sp.newField.accessibilityLabel() == "New exception")
+precondition(!sp.rowFields[0].isBordered && !sp.rowFields[0].drawsBackground, "A row reads as plain text until it is edited.")
+precondition(sp.rowFields[0].isEditable && sp.rowFields.allSatisfy(\.isEnabled) && sp.newField.isEnabled)
+// In the active list a selected row is drawn in the accent color, and the row's text follows its cell's background style.
+var styleAncestor: NSView? = sp.rowFields[0]
+while let candidate = styleAncestor, !(candidate is NSTableCellView) { styleAncestor = candidate.superview }
+let styleCell = styleAncestor as! NSTableCellView
+precondition(sp.rowFields[0].textColor == .controlTextColor && !sp.rowFields[0].emphasizedRow)
+styleCell.backgroundStyle = .emphasized
+precondition(sp.rowFields[0].emphasizedRow && sp.rowFields[0].textColor == .alternateSelectedControlTextColor)
+styleCell.backgroundStyle = .normal
+precondition(!sp.rowFields[0].emphasizedRow && sp.rowFields[0].textColor == .controlTextColor)
 
-func replaceAddress(_ editor: NSTextView, with text: String) {
-    editor.selectAll(nil)
-    editor.insertText(text, replacementRange: editor.selectedRange())
-}
-
-list.deselectAll(nil)
-let firstEditor = clickAddress(0)
-replaceAddress(firstEditor, with: "10.*")
-content.layoutSubtreeIfNeeded()
-let shortWidth = selectedLabel.bounds.width
-replaceAddress(firstEditor, with: "255.255.255.255/32")
-content.layoutSubtreeIfNeeded()
-precondition(selectedLabel.bounds.width > shortWidth + 40 && selectedLabel.bounds.width < list.bounds.width / 2)
-replaceAddress(firstEditor, with: "203.0.113.999")
+// Focusing a row selects it and edits in place. A refused Return keeps the editor and the draft.
+let firstEditor = sp.edit(0)
+precondition(ex.selection == IndexSet(integer: 0) && sp.rowFields[0].drawsBackground, "The edited row shows an editing background.")
+var editedRowAncestor = sp.rowFields[0].superview
+while let view = editedRowAncestor, !(view is NSTableRowView) { editedRowAncestor = view.superview }
+let editedRowView = editedRowAncestor as? NSTableRowView
+precondition(editedRowView?.selectionHighlightStyle == NSTableView.SelectionHighlightStyle.none
+    && sp.rowFields[0].focusRingType == .exterior, "An edited row shows a focus ring, not its selection highlight.")
+sp.type("203.0.113.999")
+precondition(ex.rows[0] == "203.0.113.999" && ex.isEditingRow && ex.canApply)
 firstEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
-precondition(window.firstResponder === firstEditor)
+precondition(window.firstResponder === firstEditor && ex.messageIsError && ex.rows[0] == "203.0.113.999")
+// Escape restores the text from when the editor opened and leaves the editor for the list.
 firstEditor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-precondition(selectedLabel.stringValue == "192.168.0.0/16" && !exceptionButton("Apply").isEnabled)
+sp.sync()
+precondition(ex.rows[0] == "192.168.0.0/16" && !ex.canApply && !ex.isEditingRow && ex.message.isEmpty)
+precondition(sp.rowFields[0].stringValue == "192.168.0.0/16" && window.firstResponder is NSTableView && !sp.rowFields[0].drawsBackground)
+precondition(editedRowView?.selectionHighlightStyle != NSTableView.SelectionHighlightStyle.none
+    && sp.rowFields[0].focusRingType == .none, "A row that is no longer edited gets its selection highlight back.")
 
-let secondEditor = clickAddress(0)
-replaceAddress(secondEditor, with: "10.12.*")
+// Return validates, normalizes and hands focus to the list.
+let secondEditor = sp.edit(0)
+sp.type("10.12.*")
 secondEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
-precondition(selectedLabel.stringValue == "10.12.0.0/16" && window.firstResponder === list)
-precondition(exceptionList == "192.168.0.0/16" && exceptionButton("Apply").isEnabled)
-let restoredEditor = clickAddress(0)
-replaceAddress(restoredEditor, with: "192.168.*")
+sp.sync()
+precondition(ex.rows[0] == "10.12.0.0/16" && sp.rowFields[0].stringValue == "10.12.0.0/16" && window.firstResponder is NSTableView)
+precondition(exceptionList == "192.168.0.0/16" && ex.canApply)
+let restoredEditor = sp.edit(0)
+sp.type("192.168.*")
 restoredEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
-enterException("192.168.*")
-let entryLabel = exceptionControls.compactMap { $0 as? NSTextField }.first { $0.stringValue == "New exception" }!
-precondition(!entryLabel.isHiddenOrHasHiddenAncestor)
-addException.performClick(nil)
+sp.sync()
+precondition(ex.rows == ["192.168.0.0/16"] && !ex.canApply)
+
+// The new-exception field adds with the plus button's intent or with Return. A duplicate and an invalid value do not add.
+sp.enter("192.168.*")
+precondition(ex.canAdd)
+ex.add()
 settle()
-precondition(list.numberOfRows == 1)
-enterException("1.2.3.999")
-addException.performClick(nil)
+precondition(ex.rows.count == 1 && ex.message == "This destination is already listed.")
+sp.enter("1.2.3.999")
+ex.add()
 settle()
-precondition(list.numberOfRows == 1)
-enterException("198.51.100.15")
-addException.performClick(nil)
+precondition(ex.rows.count == 1 && ex.messageIsError)
+sp.enter("198.51.100.15")
+ex.add()
 settle()
-precondition(list.numberOfRows == 2 && input.stringValue.isEmpty)
-removeException.performClick(nil)
-precondition(list.numberOfRows == 1)
-enterException("203.0.113.8")
-(window.firstResponder as! NSTextView).doCommand(by: #selector(NSResponder.insertNewline(_:)))
+sp.sync()
+precondition(ex.rows.count == 2 && ex.pendingInput.isEmpty && sp.newField.stringValue.isEmpty, "An added entry empties the field.")
+precondition(ex.selection == IndexSet(integer: 1) && ex.canRemove)
+ex.remove(ex.selection)
+sp.sync()
+precondition(ex.rows.count == 1 && sp.fields.count == 2)
+sp.enter("203.0.113.8")
+sp.editor!.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
-precondition(list.numberOfRows == 2 && input.stringValue.isEmpty && !addException.isEnabled)
+sp.sync()
+precondition(ex.rows.count == 2 && ex.pendingInput.isEmpty && !ex.canAdd && sp.newField.stringValue.isEmpty)
+precondition(sp.fields.count == 3 && sp.rowFields[1].stringValue == "203.0.113.8/32")
 selectPane(2)
 precondition(window.defaultButtonCell == nil)
 settings.present(tab: .exceptions)
 settle()
-precondition(list.numberOfRows == 2 && window.defaultButtonCell === exceptionButton("Apply").cell)
-list.deselectAll(nil)
-precondition(!removeException.isEnabled)
-list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-removeException.performClick(nil)
+sp.sync()
+precondition(ex.rows.count == 2)
+ex.select([])
+precondition(!ex.canRemove)
+ex.select(IndexSet(integer: 0))
+ex.remove(ex.selection)
+sp.sync()
 var edits = 0
 settings.exceptions.onApply = { previous, next in
     precondition(previous == "192.168.0.0/16" && next == "203.0.113.8/32")
@@ -486,57 +659,64 @@ settings.exceptions.onApply = { previous, next in
     if edits == 2 { exceptionList = next }
     settings.exceptions.finish(Admin.Result(ok: edits == 2, cancelled: edits == 1, message: ""))
 }
-exceptionButton("Apply").performClick(nil)
+precondition(ex.canApply)
+ex.apply()
 settle()
-precondition(edits == 1 && exceptionButton("Apply").isEnabled)
-exceptionButton("Apply").performClick(nil)
+precondition(edits == 1 && ex.canApply && ex.message == "Changes canceled.")
+ex.apply()
 settle()
-precondition(edits == 2 && !exceptionButton("Apply").isEnabled)
-list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-removeException.performClick(nil)
-precondition(list.numberOfRows == 0 && exceptionButton("Apply").isEnabled)
+precondition(edits == 2 && !ex.canApply && ex.message == "Exceptions applied.")
+ex.select(IndexSet(integer: 0))
+ex.remove(ex.selection)
+sp.sync()
+precondition(ex.rows.isEmpty && ex.canApply && ex.showsEmptyHint && sp.fields.count == 1)
 settings.exceptions.onApply = { previous, next in
     precondition(previous == exceptionList && next.isEmpty)
     settings.exceptions.finish(Admin.Result(ok: false, cancelled: false, message: "Exceptions changed elsewhere. Click Reload."))
 }
-exceptionButton("Apply").performClick(nil)
+ex.apply()
 settle()
-precondition(list.numberOfRows == 0 && exceptionButton("Apply").isEnabled)
-precondition(!exceptionButton("Reload").isHidden)
+precondition(ex.rows.isEmpty && ex.canApply && ex.showsReload && ex.message == "Saved exceptions changed. Click Reload.")
 settings.exceptions.onApply = { _, _ in
     settings.exceptions.finish(Admin.Result(ok: false, cancelled: true, message: ""))
 }
-exceptionButton("Apply").performClick(nil)
+ex.apply()
 settle()
-precondition(!exceptionButton("Reload").isHidden, "Canceling a retry should preserve recovery from the previous conflict.")
+precondition(ex.showsReload, "Canceling a retry should preserve recovery from the previous conflict.")
 settings.exceptions.onApply = { _, _ in
     settings.exceptions.finish(Admin.Result(ok: false, cancelled: false, message: "Another firewall operation is in progress."))
 }
-exceptionButton("Apply").performClick(nil)
+ex.apply()
 settle()
-precondition(!exceptionButton("Reload").isHidden, "An unrelated failure should preserve recovery from the previous conflict.")
-exceptionButton("Reload").performClick(nil)
+precondition(ex.showsReload, "An unrelated failure should preserve recovery from the previous conflict.")
+ex.reload()
 settle()
-precondition(list.numberOfRows == 1 && !exceptionButton("Apply").isEnabled)
-let scroll = list.enclosingScrollView!
-let scrollBounds = alignmentFrame(scroll)
-let inputBounds = alignmentFrame(input)
-let footer = input.superview!
-let footerBounds = alignmentFrame(footer)
-let plusFrame = alignmentFrame(addException)
-let minusFrame = alignmentFrame(removeException)
-precondition(!input.isBezeled && !input.isBordered && scroll.borderType == .noBorder)
-precondition(abs(footerBounds.maxY + 1 - scrollBounds.minY) <= 1 && abs(footerBounds.minX - scrollBounds.minX) <= 1)
-let rowField = (list.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSTableCellView).textField!
-let rowFieldBounds = alignmentFrame(rowField)
-precondition(abs(rowFieldBounds.minX - alignmentFrame(entryLabel).minX) <= 1 && abs(rowFieldBounds.height - inputBounds.height) <= 1)
-precondition(abs(plusFrame.midY - inputBounds.midY) <= 1 && abs(minusFrame.height - list.rect(ofRow: 0).height) <= 1)
-precondition(abs(plusFrame.minX - inputBounds.maxX - 5) <= 1 && abs(minusFrame.minX - plusFrame.maxX - 1) <= 1)
-precondition(abs(minusFrame.maxX - scrollBounds.maxX) <= 1)
-let applyBounds = exceptionButton("Apply").convert(exceptionButton("Apply").bounds, to: content)
-precondition(abs(applyBounds.maxX - scrollBounds.maxX) <= 6)
-precondition(applyBounds.maxY < footerBounds.minY)
-precondition(applyBounds.width >= exceptionButton("Apply").intrinsicContentSize.width - 1 && content.bounds.contains(applyBounds))
+sp.sync()
+precondition(ex.rows == ["203.0.113.8/32"] && !ex.canApply && !ex.showsReload && sp.fields.count == 2)
+// The busy lock from the app delegate: an open editor closes and is still checked, and the fields lock until unlocked.
+sp.edit(0)
+sp.type("10.20.*")
+settings.setBusy(true)
+settle()
+precondition(ex.busy && !ex.isEditingRow && window.firstResponder is NSTableView, "A busy pane closes its editor.")
+waitUntil { !sp.rowFields[0].isEnabled && !sp.newField.isEnabled }
+precondition(!ex.canEdit && !ex.canRemove && !ex.canAdd && !ex.canApply && !ex.canReload)
+settings.setBusy(false)
+waitUntil { sp.rowFields[0].isEnabled && sp.newField.isEnabled }
+sp.sync()
+precondition(ex.rows == ["10.20.0.0/16"], "Closing the editor on a busy pane still checks the draft.")
+sp.edit(0)
+sp.type("203.0.113.8")
+sp.editor!.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+settle()
+sp.sync()
+precondition(ex.rows == ["203.0.113.8/32"] && !ex.canApply)
+// Every field fits the pane and the rows share one left edge.
+let paneBounds = settings.exceptions.hostingView.bounds
+for field in sp.fields {
+    let frame = settings.exceptions.hostingView.convert(field.bounds, from: field)
+    precondition(paneBounds.contains(frame) && frame.width > 100, "Fields should fit the pane.")
+}
 // Apply a replacement directly from its editor. Invalid and duplicate drafts
 // must never reach the privileged save callback.
 var replacements = 0
@@ -546,30 +726,38 @@ settings.exceptions.onApply = { previous, next in
     exceptionList = next
     settings.exceptions.finish(Admin.Result(ok: true, cancelled: false, message: ""))
 }
-enterException("192.168.*")
-addException.performClick(nil)
+sp.enter("192.168.*")
+ex.add()
 settle()
-let duplicateEditor = clickAddress(0)
-replaceAddress(duplicateEditor, with: "192.168.*")
-exceptionButton("Apply").performClick(nil)
+sp.sync()
+precondition(ex.rows == ["203.0.113.8/32", "192.168.0.0/16"])
+sp.edit(0)
+sp.type("192.168.*")
+ex.apply()
 settle()
-precondition(replacements == 0 && list.numberOfRows == 2)
-replaceAddress(window.firstResponder as! NSTextView, with: "invalid")
-exceptionButton("Apply").performClick(nil)
+waitUntil { sp.editingField === sp.rowFields[0] }
+precondition(replacements == 0 && ex.rows.count == 2 && ex.message == "This destination is already listed.")
+precondition(ex.selection == IndexSet(integer: 0) && sp.editor!.string == "192.168.*", "A refused draft is focused again with its text.")
+sp.type("invalid")
+ex.apply()
 settle()
-precondition(replacements == 0)
-let validEditor = window.firstResponder as! NSTextView
-replaceAddress(validEditor, with: "203.0.113.8")
-validEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+waitUntil { sp.editingField === sp.rowFields[0] }
+precondition(replacements == 0 && ex.messageIsError && sp.editor!.string == "invalid")
+sp.type("203.0.113.8")
+sp.editor!.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
-list.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
-removeException.performClick(nil)
-precondition(list.numberOfRows == 1)
-let applyEditor = clickAddress(0)
-replaceAddress(applyEditor, with: "10.*")
-exceptionButton("Apply").performClick(nil)
+sp.sync()
+ex.select(IndexSet(integer: 1))
+ex.remove(ex.selection)
+sp.sync()
+precondition(ex.rows == ["203.0.113.8/32"])
+sp.edit(0)
+sp.type("10.*")
+ex.apply()
 settle()
-precondition(replacements == 1 && !exceptionButton("Apply").isEnabled)
+precondition(replacements == 1 && !ex.canApply)
+sp.sync()
+precondition(sp.rowFields[0].stringValue == "10.0.0.0/8" && window.firstResponder is NSTableView)
 
 // Asynchronous validation. A gate holds the injected checker so the test can
 // change the input while a check is in flight, then release it.
@@ -588,118 +776,112 @@ let asyncView = ExceptionsView(read: { "10.0.0.0/8" }, validate: { raw in
     if raw == "reject" { throw CocoaError(.fileReadUnknown) }
     return raw.hasSuffix(".*") ? raw.dropLast(2) + ".0.0/16" : raw + "/32"
 })
-let asyncHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
-asyncHost.contentView = asyncView
+let asyncHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 424), styleMask: [.titled], backing: .buffered, defer: false)
+asyncHost.contentView = asyncView.hostingView
 asyncHost.makeKeyAndOrderFront(nil)
+let ap = Pane(asyncView, in: asyncHost)
+let am = asyncView.model
 asyncView.refreshIfClean()
 precondition(asyncView.isChecking, "The initial read should run in the background.")
 settle(asyncView)
-let asyncControls = descendants(asyncView)
-let asyncList = asyncControls.compactMap { $0 as? NSTableView }.first!
-let asyncAdd = asyncControls.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Add exception" }!
-let asyncApply = asyncControls.compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!
-let asyncInput = asyncControls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "New exception" }!
-let asyncFeedback = asyncControls.compactMap { $0 as? NSTextField }.first { $0.stringValue == "" && $0.isEditable == false && $0.maximumNumberOfLines == 3 }!
-func asyncType(_ value: String) {
-    asyncHost.makeFirstResponder(asyncInput)
-    let editor = asyncHost.firstResponder as! NSTextView
-    editor.selectAll(nil)
-    editor.insertText(value, replacementRange: editor.selectedRange())
-}
-precondition(asyncList.numberOfRows == 1)
+ap.sync()
+precondition(am.rows.count == 1 && ap.fields.count == 2)
 
-// Add: the control stays disabled while the check runs, and the row appears afterwards.
+// Add: the actions stay disabled while the check runs, and the row appears afterwards.
 gated = true
-asyncType("192.168.*")
-asyncAdd.performClick(nil)
-precondition(asyncView.isChecking && !asyncAdd.isEnabled && !asyncApply.isEnabled && !asyncInput.isEnabled)
-precondition(asyncList.numberOfRows == 1, "Nothing is added before the check answers.")
+ap.enter("192.168.*")
+am.add()
+precondition(asyncView.isChecking && !am.canAdd && !am.canApply && !am.canEdit)
+precondition(am.rows.count == 1, "Nothing is added before the check answers.")
 gate.semaphore.signal()
 settle(asyncView)
-precondition(asyncList.numberOfRows == 2 && asyncInput.stringValue.isEmpty && asyncApply.isEnabled)
+ap.sync()
+precondition(am.rows.count == 2 && ap.newField.stringValue.isEmpty && am.canApply)
 precondition(gate.checkedOffMain, "The checker must not run on the main thread.")
 
 // Reject: an invalid answer leaves the draft in place and reports the error.
-asyncType("reject")
-asyncAdd.performClick(nil)
+ap.enter("reject")
+am.add()
 gate.semaphore.signal()
 settle(asyncView)
-precondition(asyncList.numberOfRows == 2 && asyncInput.stringValue == "reject")
-precondition(asyncFeedback.stringValue.hasPrefix("Enter an IPv4 address"))
+precondition(am.rows.count == 2 && am.pendingInput == "reject" && ap.newField.stringValue == "reject")
+precondition(am.message.hasPrefix("Enter an IPv4 address") && am.messageIsError)
 
 // Stale add: the input changed while the check ran, so the old result is ignored.
-asyncType("172.16.1.1")
-asyncAdd.performClick(nil)
+ap.enter("172.16.1.1")
+am.add()
 precondition(asyncView.isChecking)
-asyncInput.stringValue = "172.16.1.2"
+am.setInput("172.16.1.2")
+waitUntil { ap.newField.stringValue == "172.16.1.2" && ap.editor?.string == "172.16.1.2" }
 gate.semaphore.signal()
 settle(asyncView)
-precondition(asyncList.numberOfRows == 2 && asyncInput.stringValue == "172.16.1.2",
+precondition(am.rows.count == 2 && am.pendingInput == "172.16.1.2" && ap.newField.stringValue == "172.16.1.2",
              "A stale result must not replace newer input.")
-asyncInput.stringValue = ""
+am.setInput("")
+ap.sync()
 
 // Edit: leaving a row editor validates in the background and normalizes the row.
-func asyncEditor(_ row: Int) -> NSTextView {
-    let field = (asyncList.view(atColumn: 0, row: row, makeIfNecessary: true) as! NSTableCellView).textField!
-    asyncHost.makeFirstResponder(field)
-    // Leaving the previous editor starts a check. Editing resumes when it ends.
-    settle(asyncView)
-    asyncHost.makeFirstResponder(field)
-    return asyncHost.firstResponder as! NSTextView
-}
-let editRow = asyncEditor(0)
-editRow.selectAll(nil)
-editRow.insertText("10.1.*", replacementRange: editRow.selectedRange())
+let editRow = ap.edit(0)
+ap.type("10.1.*")
 editRow.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 precondition(asyncView.isChecking)
 gate.semaphore.signal()
 settle(asyncView)
-precondition((asyncList.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSTableCellView).textField!.stringValue == "10.1.0.0/16")
+ap.sync()
+precondition(ap.rowFields[0].stringValue == "10.1.0.0/16" && am.rows[0] == "10.1.0.0/16")
 
 // Stale edit: typing again while the check runs keeps the newer text.
-let staleRow = asyncEditor(0)
-staleRow.selectAll(nil)
-staleRow.insertText("10.2.*", replacementRange: staleRow.selectedRange())
+let staleRow = ap.edit(0)
+ap.type("10.2.*")
 staleRow.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 precondition(asyncView.isChecking)
-staleRow.selectAll(nil)
-staleRow.insertText("10.3.3.3", replacementRange: staleRow.selectedRange())
+ap.type("10.3.3.3")
 gate.semaphore.signal()
 settle(asyncView)
-precondition((asyncList.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSTableCellView).textField!.stringValue == "10.3.3.3",
+precondition(ap.rowFields[0].stringValue == "10.3.3.3" && am.rows[0] == "10.3.3.3",
              "A stale edit result must not overwrite the newer text.")
 gated = false
 
 // Rejected edit: the draft stays editable and Apply never reaches the callback.
 var asyncApplied = 0
 asyncView.onApply = { _, _ in asyncApplied += 1 }
-let badRow = asyncEditor(0)
-badRow.selectAll(nil)
-badRow.insertText("reject", replacementRange: badRow.selectedRange())
-asyncApply.performClick(nil)
+ap.edit(0)
+ap.type("reject")
+am.apply()
 settle(asyncView)
 precondition(asyncApplied == 0 && !asyncView.isChecking)
-precondition(asyncFeedback.stringValue.hasPrefix("Enter an IPv4 address"))
+precondition(am.message.hasPrefix("Enter an IPv4 address"))
+asyncHost.contentView = NSView()
 asyncHost.close()
 
 let riskyExceptions = ExceptionsView(read: { "192.168.0.0/16" })
-let riskyHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
-riskyHost.contentView = riskyExceptions
+let riskyHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 424), styleMask: [.titled], backing: .buffered, defer: false)
+riskyHost.contentView = riskyExceptions.hostingView
 riskyHost.makeKeyAndOrderFront(nil)
+let rp = Pane(riskyExceptions, in: riskyHost)
 riskyExceptions.refreshIfClean()
 settle(riskyExceptions)
-let riskyInput = descendants(riskyExceptions).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "New exception" }!
+rp.sync()
 var riskySaves = 0
 riskyExceptions.onApply = { _, next in
     precondition(next == "192.168.0.0/16\n0.0.0.0/0")
     riskySaves += 1
     riskyExceptions.finish(Admin.Result(ok: true, cancelled: false, message: ""))
 }
-riskyHost.makeFirstResponder(riskyInput)
-let riskyEditor = riskyHost.firstResponder as! NSTextView
-riskyEditor.insertText("0.0.0.0/0", replacementRange: riskyEditor.selectedRange())
+rp.enter("0.0.0.0/0")
 func answerRiskWarning(_ title: String) {
     let deadline = Date().addingTimeInterval(3)
+    if HiddenMode.enabled {
+        while pendingAlert == nil && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        guard let alert = pendingAlert else { preconditionFailure("Applying all IPv4 should show a warning sheet.") }
+        precondition(riskySaves == 0, "The save should wait for confirmation.")
+        HiddenMode.verify("while the risk warning is pending")
+        alert.buttons.first { $0.title == title }!.performClick(nil)
+        precondition(pendingAlert == nil)
+        return
+    }
     while riskyHost.attachedSheet == nil && Date() < deadline {
         RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
     }
@@ -712,15 +894,557 @@ func answerRiskWarning(_ title: String) {
     }
     precondition(riskyHost.attachedSheet == nil)
 }
-riskyExceptions.apply.performClick(nil)
+precondition(riskyExceptions.model.canApply)
+riskyExceptions.model.apply()
 settle(riskyExceptions)
 answerRiskWarning("Cancel")
-precondition(riskySaves == 0 && riskyExceptions.apply.isEnabled)
-riskyExceptions.apply.performClick(nil)
+precondition(riskySaves == 0 && riskyExceptions.model.canApply)
+riskyExceptions.model.apply()
 settle(riskyExceptions)
 answerRiskWarning("Allow All IPv4")
-precondition(riskySaves == 1 && !riskyExceptions.apply.isEnabled)
+precondition(riskySaves == 1 && !riskyExceptions.model.canApply)
+riskyHost.contentView = NSView()
 riskyHost.close()
+
+// The row fields' edit-event wiring, driven with real key and mouse events. Ending an edit commits it, Return is
+// consumed by the field and never reaches the default Apply, Tab moves between rows, Escape reverts, several
+// selected rows are removed with Delete, and a click outside an editor ends that edit.
+let wireView = ExceptionsView(read: { "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16" }, validate: { raw in
+    if raw.hasPrefix("bad") { throw CocoaError(.fileReadUnknown) }
+    return raw.hasSuffix(".*") ? raw.dropLast(2) + ".0.0/16" : (raw.contains("/") ? raw : raw + "/32")
+})
+let wireHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 424), styleMask: [.titled], backing: .buffered, defer: false)
+wireHost.contentView = wireView.hostingView
+wireHost.makeKeyAndOrderFront(nil)
+let wp = Pane(wireView, in: wireHost)
+let wm = wireView.model
+var wireApplies: [(String, String)] = []
+wireView.onApply = { previous, next in
+    wireApplies.append((previous, next))
+    wireView.finish(Admin.Result(ok: false, cancelled: true, message: ""))
+}
+func wireReset() {
+    wireHost.makeFirstResponder(nil)
+    settle(wireView)
+    wm.reload()
+    settle(wireView)
+    wp.sync()
+    wireApplies = []
+    precondition(wm.rows == ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] && wp.fields.count == 4 && !wm.isEditingRow)
+}
+wireView.refreshIfClean()
+settle(wireView)
+wireReset()
+
+// 1. Ending an edit by Tab, Shift-Tab, moving focus or a click elsewhere checks the row and keeps an invalid draft.
+let ways: [(String, () -> Void)] = [
+    ("Tab", { wp.press(.tab) }),
+    ("Shift-Tab", { wp.press(.backtab) }),
+    ("focus on another row", { wireHost.makeFirstResponder(wp.rowFields[2]) }),
+    ("focus on the new-exception field", { wireHost.makeFirstResponder(wp.newField) }),
+    ("focus on the list", { wireHost.makeFirstResponder(wp.table) }),
+    ("a click on inert pane space", { wp.click(at: wp.blankPoint) }),
+    ("a resigned first responder", { wireHost.makeFirstResponder(nil) })
+]
+for (name, end) in ways {
+    for (value, accepted) in [("10.1.2.3", true), ("bad", false)] {
+        wireReset()
+        wp.edit(1)
+        wp.type(value)
+        end()
+        settle(wireView)
+        wp.sync()
+        if accepted {
+            precondition(wm.rows[1] == "10.1.2.3/32" && wm.message.isEmpty && wp.rowFields[1].stringValue == "10.1.2.3/32", "\(name): a valid edit is committed.")
+        } else {
+            precondition(wm.rows[1] == "bad" && wm.messageIsError && wm.message.hasPrefix("Enter an IPv4 address"), "\(name): an invalid edit is refused.")
+            precondition(wp.rowFields[1].stringValue == "bad", "\(name): the refused draft stays on screen.")
+        }
+        precondition(!wm.isEditingRow && wireApplies.isEmpty, "\(name): ending an edit applies nothing.")
+    }
+}
+// Tab and Shift-Tab move the editor between rows and the new-exception field.
+wireReset()
+wp.edit(0)
+wp.press(.tab)
+precondition(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "Tab edits and selects the next row.")
+wp.press(.tab)
+wp.press(.tab)
+precondition(wp.editingField === wp.newField, "Tab ends in the new-exception field.")
+wp.press(.backtab)
+precondition(wp.editingField === wp.rowFields[2], "Shift-Tab goes back.")
+wp.press(.backtab)
+wp.press(.backtab)
+precondition(wp.editingField === wp.rowFields[0] && wm.selection == IndexSet(integer: 0))
+
+// 2. Return is consumed by a row field and never fires Apply. With nothing editing it does (the control).
+wireReset()
+wm.setInput("10.5.5.5")
+precondition(wm.canApply)
+wireHost.makeFirstResponder(wp.table)
+wp.press(.ret)
+settle(wireView)
+precondition(wireApplies.count == 1 && wireApplies[0].1.hasSuffix("10.5.5.5/32"), "Return with nothing editing fires the default Apply.")
+wireReset()
+wp.edit(1)
+wp.type("10.1.2.3")
+wp.press(.ret)
+settle(wireView)
+wp.sync()
+precondition(wm.rows[1] == "10.1.2.3/32" && wp.editingField == nil && wireApplies.isEmpty, "A valid Return commits the row and does not apply.")
+precondition(wireHost.firstResponder is NSTableView, "The list takes focus after the commit.")
+wireReset()
+wp.edit(1)
+wp.type("bad")
+wp.press(.ret)
+settle(wireView)
+precondition(wm.messageIsError && wp.editingField === wp.rowFields[1] && wp.editor!.string == "bad" && wireApplies.isEmpty,
+             "A refused Return keeps the editor and does not apply.")
+wireReset()
+wp.edit(1)
+wm.setInput("")
+wp.press(.ret)
+settle(wireView)
+precondition(wireApplies.isEmpty, "Return in an unchanged row does not apply.")
+wireReset()
+wp.enter("10.7.7.7")
+wp.press(.ret)
+settle(wireView)
+wp.sync()
+precondition(wm.rows.count == 4 && wm.rows[3] == "10.7.7.7/32" && wireApplies.isEmpty, "Return in the new-exception field adds and does not apply.")
+
+// 3. Escape restores the row and leaves the editor.
+wireReset()
+wp.edit(1)
+wp.type("10.9.9.9")
+wp.press(.escape)
+settle(wireView)
+wp.sync()
+precondition(wm.rows[1] == "172.16.0.0/12" && wp.editingField == nil && wireHost.firstResponder is NSTableView && wm.message.isEmpty)
+
+// 4. A plain click on a row's text selects that row alone and edits it. Command-click toggles the list selection.
+wireReset()
+wp.click(at: wp.margin(of: 0), modifiers: .command)
+wp.click(at: wp.margin(of: 2), modifiers: .command)
+precondition(wm.selection == IndexSet([0, 2]) && wp.editingField == nil, "Command-clicks select several rows.")
+wp.click(at: wp.center(of: wp.rowFields[1]))
+precondition(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A plain click edits the row and selects it alone.")
+wp.press(.delete)
+precondition(wm.rows.count == 3, "Delete in an editor edits text and removes no row.")
+wireReset()
+wp.click(at: wp.margin(of: 0), modifiers: .command)
+wp.click(at: wp.center(of: wp.rowFields[2]), modifiers: .command)
+precondition(wp.editingField == nil && wm.selection == IndexSet([0, 2]), "A Command-click on a row's text selects it instead of editing.")
+// 5. Delete removes the selected rows while the list is focused.
+wireHost.makeFirstResponder(wp.table)
+wp.press(.delete)
+settle(wireView)
+wp.sync()
+precondition(wm.rows == ["172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes every selected row.")
+wireReset()
+wireHost.makeFirstResponder(wp.table)
+wp.table.selectRowIndexes(IndexSet(0...2), byExtendingSelection: false)
+spin(0.2)
+precondition(wm.selection == IndexSet(0...2), "A range selected in the list reaches the model.")
+wp.press(.delete)
+settle(wireView)
+wp.sync()
+precondition(wm.rows.isEmpty && wm.showsEmptyHint && wp.fields.count == 1)
+
+// 6. Apply ends the open edit first, and continues only if the row was accepted.
+wireReset()
+wp.edit(0)
+wp.type("10.8.*")
+wm.apply()
+settle(wireView)
+precondition(wireApplies.count == 1 && wireApplies[0].1 == "10.8.0.0/16\n172.16.0.0/12\n192.168.0.0/16", "Apply includes the row being edited.")
+wireReset()
+wp.edit(0)
+wp.type("bad")
+wm.apply()
+settle(wireView)
+waitUntil { wp.editingField === wp.rowFields[0] }
+precondition(wireApplies.isEmpty && wm.selection == IndexSet(integer: 0) && wp.editor!.string == "bad" && wm.messageIsError,
+             "Apply stops at the invalid row, selects it and leaves it editable.")
+wireHost.contentView = NSView()
+wireHost.close()
+
+// A long list scrolls inside the form. Adding a row scrolls the new row and the actions into view, and a refused
+// draft on a row that is scrolled away is scrolled into view and focused.
+let tallView = ExceptionsView(read: { (1...14).map { "10.\($0).0.0/16" }.joined(separator: "\n") }, validate: { raw in
+    if raw.hasPrefix("bad") { throw CocoaError(.fileReadUnknown) }
+    return raw + "/32"
+})
+let tallHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 424), styleMask: [.titled], backing: .buffered, defer: false)
+tallHost.contentView = tallView.hostingView
+tallHost.makeKeyAndOrderFront(nil)
+let tp = Pane(tallView, in: tallHost)
+let tm = tallView.model
+tallView.refreshIfClean()
+settle(tallView)
+waitUntil { tp.fields.count >= 5 }
+let tallScroll = descendants(tallView.hostingView).compactMap { $0 as? NSScrollView }.first { $0 !== tp.table.enclosingScrollView }!
+let tallTop = tallScroll.documentVisibleRect.origin.y
+tm.setInput("1.2.3.4")
+tm.add()
+settle(tallView)
+waitUntil { tallScroll.documentVisibleRect.origin.y != tallTop }
+precondition(tm.rows.count == 15 && tm.selection == IndexSet(integer: 14))
+tallScroll.contentView.scroll(to: NSPoint(x: 0, y: tallTop))
+tallScroll.reflectScrolledClipView(tallScroll.contentView)
+tm.editRow(12, to: "bad row")
+tallView.onApply = { _, _ in preconditionFailure("A refused draft must not be applied.") }
+tm.apply()
+settle(tallView)
+waitUntil { tp.editingField != nil && tp.editingField === tp.fields.first { $0.stringValue == "bad row" } }
+precondition(tm.selection == IndexSet(integer: 12) && tallScroll.documentVisibleRect.origin.y != tallTop,
+             "The refused row is selected, focused and scrolled into view.")
+tallHost.contentView = NSView()
+tallHost.close()
+
+// The Exceptions model, driven directly through its intents. The SwiftUI pane only sends these.
+func settleModel(_ exModel: ExceptionsModel) {
+    let deadline = Date().addingTimeInterval(10)
+    while exModel.isChecking && Date() < deadline {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    precondition(!exModel.isChecking, "The exModel's check should finish.")
+}
+final class ModelThreads {
+    private let lock = NSLock()
+    private var reads: [Bool] = [], checks: [Bool] = []
+    func read() { lock.lock(); reads.append(Thread.isMainThread); lock.unlock() }
+    func check() { lock.lock(); checks.append(Thread.isMainThread); lock.unlock() }
+    var offMain: Bool { lock.lock(); defer { lock.unlock() }; return !reads.isEmpty && !checks.isEmpty && !reads.contains(true) && !checks.contains(true) }
+}
+let modelThreads = ModelThreads()
+let modelGate = Gate()
+var modelGated = false
+var modelReadCount = 0
+var modelReadResult: Result<String, Error> = .success("10.0.0.0/8\n172.16.0.0/12")
+let exModel = ExceptionsModel(read: {
+    modelThreads.read()
+    modelReadCount += 1
+    return try modelReadResult.get()
+}, validate: { raw in
+    modelThreads.check()
+    if modelGated { precondition(modelGate.semaphore.wait(timeout: .now() + 10) == .success) }
+    if raw == "reject" { throw CocoaError(.fileReadUnknown) }
+    if raw == "loop" { return "" }
+    return raw.hasSuffix(".*") ? raw.dropLast(2) + ".0.0/16" : (raw.contains("/") ? raw : raw + "/32")
+})
+var modelChanges = 0, modelAnnouncements = 0, modelResigns = 0, modelEditing = 0
+exModel.onChange = { modelChanges += 1 }
+let modelObserver = exModel.objectWillChange.sink { modelAnnouncements += 1 }
+// The renderer's side of a row editor: closing it reports the end of editing.
+exModel.resignRowEditor = { modelResigns += 1; exModel.endEditingRow(modelEditing) }
+func modelBegin(_ row: Int) { modelEditing = row; exModel.beginEditingRow(row) }
+let modelHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+exModel.hostWindow = { modelHost }
+
+// Before the first read nothing can be edited or applied.
+precondition(exModel.saved == nil && !exModel.canEdit && !exModel.canAdd && !exModel.canApply && !exModel.showsEmptyHint && !exModel.showsReload)
+precondition(exModel.message.isEmpty && !exModel.messageIsError && !exModel.isChecking)
+exModel.add()
+exModel.apply()
+precondition(!exModel.isChecking && exModel.rows.isEmpty, "Add and Apply do nothing before the first read.")
+
+// The first read runs in the background and shows the list.
+exModel.refreshIfClean()
+precondition(exModel.isChecking && !exModel.canEdit && !exModel.canReload && modelChanges > 0 && modelAnnouncements > 0)
+exModel.refreshIfClean()
+settleModel(exModel)
+precondition(modelReadCount == 1, "A read in flight is not repeated.")
+precondition(exModel.rows == ["10.0.0.0/8", "172.16.0.0/12"] && exModel.saved == exModel.rows)
+precondition(exModel.canEdit && !exModel.canAdd && !exModel.canRemove && !exModel.canApply && exModel.canReload && !exModel.showsReload)
+precondition(exModel.message.isEmpty && !exModel.showsEmptyHint)
+
+// A clean list refreshes again. Typed input or an edited row blocks the refresh.
+exModel.refreshIfClean()
+settleModel(exModel)
+precondition(modelReadCount == 2)
+exModel.setInput("1.1.1.1")
+precondition(exModel.canAdd && exModel.canApply)
+exModel.refreshIfClean()
+precondition(!exModel.isChecking && modelReadCount == 2, "Typed input blocks a refresh.")
+exModel.setInput("   ")
+precondition(!exModel.canAdd && !exModel.canApply && exModel.pendingInput == "   ", "Blank input counts as empty.")
+exModel.setInput("")
+exModel.editRow(0, to: "10.0.0.0/9")
+precondition(exModel.canApply && exModel.rows[0] == "10.0.0.0/9")
+exModel.refreshIfClean()
+precondition(!exModel.isChecking && modelReadCount == 2, "An edited row blocks a refresh.")
+exModel.editRow(0, to: "10.0.0.0/8")
+precondition(!exModel.canApply)
+
+// Add: nothing changes until the background check answers, and the controls lock meanwhile.
+modelGated = true
+exModel.setInput("192.168.*")
+let revealsBefore = exModel.revealRequests
+exModel.add()
+precondition(exModel.isChecking && !exModel.canEdit && !exModel.canAdd && !exModel.canApply)
+precondition(exModel.rows.count == 2 && exModel.pendingInput == "192.168.*")
+exModel.add()
+precondition(exModel.working == 1, "Add during a check is ignored.")
+modelGate.semaphore.signal()
+settleModel(exModel)
+precondition(exModel.rows == ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] && exModel.pendingInput.isEmpty)
+precondition(exModel.selection == IndexSet(integer: 2) && exModel.revealRequests == revealsBefore + 1)
+precondition(exModel.canEdit && exModel.canApply && exModel.canRemove && exModel.message.isEmpty)
+precondition(modelThreads.offMain, "The reads and checks must not run on the main thread.")
+
+// Invalid, loopback and duplicate entries keep the draft and say why.
+modelGated = false
+exModel.setInput("reject")
+exModel.add()
+settleModel(exModel)
+precondition(exModel.rows.count == 3 && exModel.pendingInput == "reject")
+precondition(exModel.message == "Enter an IPv4 address, an aligned CIDR or a trailing wildcard." && exModel.messageIsError)
+exModel.setInput("bad entry!")
+exModel.add()
+precondition(!exModel.isChecking && exModel.messageIsError, "Characters outside the allowed set are refused without a check.")
+exModel.setInput("loop")
+exModel.add()
+settleModel(exModel)
+precondition(exModel.message == "Loopback is already allowed." && !exModel.messageIsError && exModel.rows.count == 3)
+exModel.setInput("10.0.0.0/8")
+exModel.add()
+settleModel(exModel)
+precondition(exModel.message == "This destination is already listed." && !exModel.messageIsError && exModel.rows.count == 3)
+exModel.setInput("")
+
+// Stale add: the input changed while the check ran, so the old answer is dropped.
+modelGated = true
+exModel.setInput("172.16.1.1")
+exModel.add()
+precondition(exModel.isChecking)
+exModel.setInput("172.16.1.2")
+modelGate.semaphore.signal()
+settleModel(exModel)
+precondition(exModel.rows.count == 3 && exModel.pendingInput == "172.16.1.2", "A stale result must not replace newer input.")
+// A stale rejection stays silent: only the generation token keeps its message off the screen.
+let quietMessage = exModel.message
+exModel.setInput("reject")
+exModel.add()
+precondition(exModel.isChecking)
+exModel.setInput("172.16.1.3")
+modelGate.semaphore.signal()
+settleModel(exModel)
+precondition(exModel.message == quietMessage && exModel.pendingInput == "172.16.1.3", "A stale answer must not post a message.")
+modelGated = false
+exModel.setInput("")
+
+// Remove several rows at once.
+exModel.select(IndexSet([0, 2]))
+precondition(exModel.canRemove)
+exModel.remove(exModel.selection)
+precondition(exModel.rows == ["172.16.0.0/12"] && exModel.selection.isEmpty && !exModel.canRemove && exModel.canApply)
+exModel.select(IndexSet(integer: 0))
+exModel.remove(IndexSet(integer: 0))
+precondition(exModel.rows.isEmpty && exModel.showsEmptyHint && ExceptionsModel.emptyHint == "No exceptions. Localhost is always allowed.")
+
+// Apply the empty list. The previous and next list leave through onApply, and the pane locks until it finishes.
+var modelApplied: [(String, String)] = []
+exModel.onApply = { previous, next in modelApplied.append((previous, next)) }
+exModel.apply()
+precondition(exModel.busy && exModel.message == "Applying…" && !exModel.canEdit && !exModel.canReload && !exModel.canApply)
+precondition(modelApplied.count == 1 && modelApplied[0].0 == "10.0.0.0/8\n172.16.0.0/12" && modelApplied[0].1.isEmpty)
+exModel.apply()
+precondition(modelApplied.count == 1, "Apply during an apply is ignored.")
+exModel.refreshIfClean()
+precondition(!exModel.isChecking, "The busy lock blocks a refresh.")
+exModel.setBusy(false)
+precondition(!exModel.busy && exModel.canEdit)
+exModel.finish(Admin.Result(ok: true, cancelled: false, message: "Saved 0 exceptions.\nThe firewall now allows nothing else."))
+precondition(exModel.saved == [] && exModel.message == "The firewall now allows nothing else." && !exModel.messageIsError)
+exModel.refreshIfClean()
+settleModel(exModel)
+precondition(exModel.rows == ["10.0.0.0/8", "172.16.0.0/12"] && exModel.saved == exModel.rows)
+
+// In-place edit: Return validates, normalizes and closes the editor.
+modelBegin(0)
+precondition(exModel.isEditingRow && exModel.originalRowText == "10.0.0.0/8")
+exModel.editRow(0, to: "10.1.*")
+let resignsBefore = modelResigns
+exModel.commitRow(0, text: "10.1.*")
+precondition(exModel.isChecking)
+settleModel(exModel)
+precondition(exModel.rows[0] == "10.1.0.0/16" && modelResigns == resignsBefore + 1 && exModel.canApply)
+modelBegin(0)
+exModel.editRow(0, to: "10.1.0.0/16")
+precondition(exModel.isEditingRow)
+exModel.endEditingRow(0)
+precondition(!exModel.isEditingRow && !exModel.isChecking, "An unchanged row needs no check.")
+// Escape restores the text from when the editor opened.
+modelBegin(0)
+exModel.editRow(0, to: "garbage")
+exModel.cancelRowEdit(0)
+precondition(exModel.rows[0] == "10.1.0.0/16" && exModel.message.isEmpty)
+// Closing the editor on a changed row checks it and normalizes it.
+modelBegin(1)
+exModel.editRow(1, to: "172.20.*")
+exModel.endEditingRow(1)
+precondition(exModel.isChecking && !exModel.isEditingRow)
+settleModel(exModel)
+precondition(exModel.rows[1] == "172.20.0.0/16")
+// A duplicate edit is refused with the duplicate message and the draft stays.
+modelBegin(1)
+exModel.editRow(1, to: "10.1.0.0/16")
+exModel.commitRow(1, text: "10.1.0.0/16")
+settleModel(exModel)
+precondition(exModel.message == "This destination is already listed." && exModel.rows[1] == "10.1.0.0/16")
+// Stale edit: typing again while the check runs keeps the newer text.
+modelGated = true
+exModel.editRow(1, to: "10.2.*")
+exModel.commitRow(1, text: "10.2.*")
+precondition(exModel.isChecking)
+exModel.editRow(1, to: "10.3.3.3")
+modelGate.semaphore.signal()
+settleModel(exModel)
+precondition(exModel.rows[1] == "10.3.3.3", "A stale edit result must not overwrite the newer text.")
+modelGated = false
+exModel.editRow(1, to: "172.20.0.0/16")
+
+// Apply checks every changed row. A refused draft is focused for correction and never reaches onApply.
+modelApplied = []
+exModel.editRow(1, to: "reject")
+let focusesBefore = exModel.focusRequests
+exModel.apply()
+settleModel(exModel)
+precondition(modelApplied.isEmpty && !exModel.busy)
+precondition(exModel.focusRow == 1 && exModel.focusRequests == focusesBefore + 1 && exModel.selection == IndexSet(integer: 1))
+precondition(exModel.message == "Enter an IPv4 address, an aligned CIDR or a trailing wildcard." && exModel.messageIsError)
+exModel.editRow(1, to: "10.1.0.0/16")
+exModel.apply()
+settleModel(exModel)
+precondition(modelApplied.isEmpty && exModel.message == "This destination is already listed.")
+exModel.editRow(1, to: "172.16.*")
+exModel.apply()
+settleModel(exModel)
+precondition(modelApplied.count == 1 && modelApplied[0].0 == "10.0.0.0/8\n172.16.0.0/12")
+precondition(modelApplied[0].1 == "10.1.0.0/16\n172.16.0.0/16" && exModel.busy)
+exModel.finish(Admin.Result(ok: true, cancelled: false, message: ""))
+precondition(exModel.message == "Exceptions applied." && !exModel.messageIsError && !exModel.canApply)
+
+// Apply waits for a check in flight: closing the row editor starts one.
+modelApplied = []
+modelBegin(0)
+exModel.editRow(0, to: "10.9.*")
+modelGated = true
+exModel.apply()
+precondition(exModel.isChecking && modelApplied.isEmpty, "Apply waits for the row check.")
+modelGate.semaphore.signal()
+modelGate.semaphore.signal()  // the second check, which Apply starts when the first ends
+settleModel(exModel)
+precondition(modelApplied.count == 1 && modelApplied[0].1 == "10.9.0.0/16\n172.16.0.0/16", "Apply continues once the check ends.")
+modelGated = false
+
+// Failure outcomes and the conflict reload state.
+exModel.finish(Admin.Result(ok: false, cancelled: true, message: ""))
+precondition(exModel.message == "Changes canceled." && !exModel.messageIsError && !exModel.showsReload && exModel.canEdit && exModel.canApply)
+exModel.finish(Admin.Result(ok: false, cancelled: false, message: "Another firewall operation is in progress."))
+precondition(exModel.message == "Could not apply exceptions." && exModel.messageIsError && !exModel.showsReload)
+exModel.finish(Admin.Result(ok: false, cancelled: false, message: "Exceptions changed elsewhere. Click Reload."))
+precondition(exModel.message == "Saved exceptions changed. Click Reload." && exModel.messageIsError)
+precondition(exModel.showsReload && exModel.reloadTitle == "Reload" && exModel.canReload)
+exModel.finish(Admin.Result(ok: false, cancelled: true, message: ""))
+precondition(exModel.showsReload, "Canceling a retry keeps the recovery from the earlier conflict.")
+exModel.finish(Admin.Result(ok: false, cancelled: false, message: "Another firewall operation is in progress."))
+precondition(exModel.showsReload, "An unrelated failure keeps the recovery from the earlier conflict.")
+modelReadResult = .success("203.0.113.0/24")
+exModel.reload()
+settleModel(exModel)
+precondition(exModel.rows == ["203.0.113.0/24"] && !exModel.showsReload && !exModel.canApply && exModel.message.isEmpty)
+
+// A malformed list offers a retry. Reload tries again and never asks for administrator access.
+var modelProtectedCalls = 0
+exModel.onReadProtected = { _ in modelProtectedCalls += 1 }
+modelReadResult = .failure(CocoaError(.fileReadCorruptFile))
+exModel.reload()
+settleModel(exModel)
+precondition(exModel.showsReload && exModel.reloadTitle == "Reload" && exModel.rows == ["203.0.113.0/24"])
+precondition(exModel.message == "Could not read saved exceptions. Check the file and click Reload." && exModel.messageIsError)
+exModel.reload()
+settleModel(exModel)
+precondition(modelProtectedCalls == 0 && exModel.showsReload)
+modelReadResult = .success("")
+exModel.reload()
+settleModel(exModel)
+precondition(!exModel.showsReload && exModel.rows.isEmpty && exModel.showsEmptyHint && exModel.message.isEmpty)
+
+// A protected list: without a callback the message says so. The button asks for administrator access.
+let denied = ExceptionsModel(read: { throw CocoaError(.fileReadNoPermission) })
+denied.refreshIfClean()
+settleModel(denied)
+precondition(denied.saved == nil && !denied.canEdit && denied.showsReload && !denied.showsEmptyHint)
+precondition(denied.reloadTitle == "Read with Administrator Access…" && denied.canReload)
+precondition(denied.message == "Administrator access is needed to read exceptions." && denied.messageIsError)
+var deniedCompletion: ((Admin.Result) -> Void)?
+denied.onReadProtected = { deniedCompletion = $0 }
+denied.reload()
+settleModel(denied)
+precondition(denied.busy && !denied.canReload && deniedCompletion != nil, "The protected read locks the pane while it waits.")
+deniedCompletion?(Admin.Result(ok: false, cancelled: true, message: ""))
+precondition(!denied.busy && denied.message == "Read canceled." && !denied.messageIsError)
+precondition(denied.showsReload && denied.reloadTitle == "Read with Administrator Access…")
+denied.reload()
+settleModel(denied)
+deniedCompletion?(Admin.Result(ok: false, cancelled: false, message: "The exception preferences are malformed."))
+precondition(!denied.busy && denied.messageIsError && denied.message.hasPrefix("The exception preferences are malformed."))
+precondition(denied.showsReload && denied.reloadTitle == "Reload", "A readable failure turns the button into a plain retry.")
+denied.refreshIfClean()
+settleModel(denied)
+denied.reload()
+settleModel(denied)
+deniedCompletion?(Admin.Result(ok: false, cancelled: false, message: "no reason"))
+precondition(denied.message == "Could not read exceptions." && denied.messageIsError)
+denied.reload()
+settleModel(denied)
+deniedCompletion?(Admin.Result(ok: true, cancelled: false, message: "192.168.0.0/16\n10.0.0.0/8"))
+precondition(denied.rows == ["192.168.0.0/16", "10.0.0.0/8"] && denied.saved == denied.rows && denied.canEdit)
+precondition(!denied.showsReload && denied.message.isEmpty && !denied.busy)
+
+// 0.0.0.0/0 asks first. Cancel keeps the list unsent, Allow sends it.
+let realShowSheet = Presentation.showSheet
+var sheetAlert: NSAlert?
+var sheetDone: ((NSApplication.ModalResponse) -> Void)?
+Presentation.showSheet = { alert, window, done in
+    precondition(window === modelHost)
+    sheetAlert = alert
+    sheetDone = done
+}
+let risky = ExceptionsModel(read: { "192.168.0.0/16" }, validate: { $0 })
+risky.hostWindow = { modelHost }
+var riskyApplied: [(String, String)] = []
+risky.onApply = { riskyApplied.append(($0, $1)) }
+risky.refreshIfClean()
+settleModel(risky)
+risky.setInput("0.0.0.0/0")
+risky.apply()
+settleModel(risky)
+precondition(risky.message == "This allows all IPv4 traffic outside the VPN." && !risky.messageIsError)
+guard let warning = sheetAlert, let answer = sheetDone else { preconditionFailure("0.0.0.0/0 should ask for confirmation.") }
+precondition(warning.alertStyle == .warning && warning.messageText == "Allow all IPv4 traffic outside the VPN?")
+precondition(warning.informativeText == "The 0.0.0.0/0 exception lets all IPv4 traffic bypass the VPN, even when disconnected.")
+precondition(warning.buttons.map(\.title) == ["Cancel", "Allow All IPv4"] && warning.buttons[0].keyEquivalent == "\u{1b}")
+precondition(riskyApplied.isEmpty && !risky.canEdit && !risky.canApply && !risky.canReload && !risky.busy, "The sheet locks the pane.")
+risky.apply()
+precondition(sheetAlert === warning && riskyApplied.isEmpty, "Apply during the sheet is ignored.")
+answer(.alertFirstButtonReturn)
+precondition(riskyApplied.isEmpty && risky.canEdit && risky.canApply && !risky.busy)
+sheetAlert = nil
+risky.apply()
+settleModel(risky)
+precondition(sheetAlert != nil && riskyApplied.isEmpty)
+sheetDone?(.alertSecondButtonReturn)
+precondition(riskyApplied.count == 1 && riskyApplied[0].0 == "192.168.0.0/16" && riskyApplied[0].1 == "192.168.0.0/16\n0.0.0.0/0")
+precondition(risky.busy && risky.message == "Applying…")
+risky.finish(Admin.Result(ok: true, cancelled: false, message: ""))
+precondition(risky.saved == ["192.168.0.0/16", "0.0.0.0/0"] && !risky.canApply)
+Presentation.showSheet = realShowSheet
+precondition(modelChanges > 50 && modelAnnouncements == modelChanges, "Every batch announces itself once and reports a change once.")
+_ = modelObserver
+modelHost.close()
 
 func captureWindow(_ window: NSWindow, named name: String) throws {
     let frame = window.contentView!.superview!
@@ -733,24 +1457,43 @@ func captureWindow(_ window: NSWindow, named name: String) throws {
 }
 
 if CommandLine.arguments.count >= 2 {
-    app.activate(ignoringOtherApps: true)
+    HiddenMode.activate(app)
     window.makeKeyAndOrderFront(nil)
     for (index, name) in ["server", "exceptions"].enumerated() {
         selectPane(index)
         if name == "exceptions" {
-            window.makeFirstResponder(list)
             settle()
             exceptionList = ""
             settings.exceptions.refreshIfClean()
             settle()
-            precondition(list.numberOfRows == 0, "The empty screenshot must show the empty list.")
+            sp.sync()
+            spin(0.3)
+            precondition(ex.rows.isEmpty && ex.showsEmptyHint && sp.fields.count == 1, "The empty screenshot must show the empty list.")
             try captureWindow(window, named: "exceptions-empty")
-            exceptionList = "192.168.0.0/16"
+            exceptionList = "192.168.0.0/16\n10.0.0.0/8\n203.0.113.8/32"
             settings.exceptions.refreshIfClean()
             settle()
+            sp.sync()
+            spin(0.3)
             window.makeKeyAndOrderFront(nil)
-            let editor = clickAddress(0)
-            editor.selectAll(nil)
+            ex.select(IndexSet(integer: 1))
+            spin(0.3)
+            try captureWindow(window, named: "exceptions-selected")
+            ex.select([])
+            spin(0.3)
+            sp.edit(0)
+            sp.type("203.0.113.999")
+            sp.editor!.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            settle()
+            spin(0.3)
+            precondition(ex.messageIsError && sp.editingField === sp.rowFields[0])
+            try captureWindow(window, named: "exceptions-editing")
+            sp.editor!.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            settle()
+            sp.sync()
+            window.makeFirstResponder(nil)
+            ex.select([])
+            spin(0.3)
         }
         try captureWindow(window, named: name)
     }
@@ -771,9 +1514,11 @@ precondition(aboutText.contains { view in
         == "https://github.com/ivan1911/vpn-kill-switch#readme"
 }, "About should expose the guide link in its own window.")
 precondition(window.isVisible && toolbar.selectedItemIdentifier == selectedPaneBeforeAbout)
+HiddenMode.verify("while About is open")
 if CommandLine.arguments.count >= 2 {
     try captureWindow(about, named: "about")
 }
 about.close()
 window.close()
-print("Passed profile editing, migration, persistence, switching, failure recovery, diagnostics, Exceptions and GeoIP settings.")
+HiddenMode.verify("after closing the windows")
+print("Passed profile editing, migration, persistence, switching, failure recovery, diagnostics, Exceptions and GeoIP settings." + HiddenMode.summary())

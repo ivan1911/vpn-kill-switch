@@ -1,5 +1,6 @@
 import AppKit
 
+HiddenMode.install()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
@@ -49,21 +50,31 @@ diagnostics.stopTracking()
 runTrackingLoop()
 checkVisibleRows(["External IPv4"])
 
-let anchor = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-anchor.button?.title = "Test"
+// Hidden runs must not put an item in the menu bar, so a button in a transparent window stands in for it.
+let statusItem = HiddenMode.enabled ? nil : NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+let anchorHost = NSWindow(contentRect: NSRect(x: 400, y: 600, width: 40, height: 24), styleMask: [.borderless], backing: .buffered, defer: false)
+let anchorButton = statusItem?.button ?? NSButton(title: "Test", target: nil, action: nil)
+if HiddenMode.enabled {
+    anchorButton.frame = NSRect(x: 0, y: 0, width: 40, height: 24)
+    anchorHost.contentView!.addSubview(anchorButton)
+    anchorHost.orderFront(nil)
+}
+anchorButton.title = "Test"
 let pasteboard = NSPasteboard.withUniqueName()
 let feedback = StatusMenuFeedback(pasteboard: pasteboard)
 let ip = NSMenuItem(title: "External IPv4: 192.0.2.5", action: nil, keyEquivalent: "")
 ip.representedObject = "192.0.2.5"
 ip.isEnabled = true
-feedback.copyAddress(from: ip, anchor: anchor.button!)
+feedback.copyAddress(from: ip, anchor: anchorButton)
 precondition(pasteboard.string(forType: .string) == "192.0.2.5")
 let confirmation = app.windows.first { $0.isVisible && ($0.contentView?.subviews.first as? NSTextField)?.stringValue == "Copied" }
 precondition(confirmation != nil, "Copy confirmation should appear without a menu open")
+HiddenMode.verify("while the copy confirmation is shown")
 let expiry = Date(timeIntervalSinceNow: 3)
 while confirmation?.isVisible == true && Date() < expiry {
     if !RunLoop.current.run(mode: .eventTracking, before: expiry) { break }
 }
 precondition(confirmation?.isVisible == false, "Copy confirmation should dismiss during menu tracking")
 pasteboard.releaseGlobally()
-print("Missing-client reason, accessibility label, Option diagnostics, clipboard and confirmation passed.")
+HiddenMode.verify("after the copy confirmation")
+print("Missing-client reason, accessibility label, Option diagnostics, clipboard and confirmation passed." + HiddenMode.summary())

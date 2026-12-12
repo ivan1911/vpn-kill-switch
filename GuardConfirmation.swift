@@ -48,15 +48,24 @@ struct GuardConfirmation {
         run() == acceptedResponse
     }
 
-    private func run() -> NSApplication.ModalResponse {
+    /// Shows the alert and returns the user's response. Hidden test runs replace it to decide without a window.
+    static var present: (GuardConfirmation) -> NSApplication.ModalResponse = { $0.runModalAlert() }
+
+    private func run() -> NSApplication.ModalResponse { Self.present(self) }
+
+    /// A removal alert already gives Return to Cancel, so Escape needs its own handling. Returns nil when it consumed the event.
+    func filterKey(_ event: NSEvent) -> NSEvent? {
+        guard acceptedResponse == .alertSecondButtonReturn, event.charactersIgnoringModifiers == "\u{1B}",
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
+        alert.buttons[0].performClick(nil)
+        return nil
+    }
+
+    private func runModalAlert() -> NSApplication.ModalResponse {
         guard acceptedResponse == .alertSecondButtonReturn else { return alert.runModal() }
 
-        // Cancel already uses Return here. Keep Escape available for dismissal.
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.window === alert.window, event.charactersIgnoringModifiers == "\u{1B}",
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
-            alert.buttons[0].performClick(nil)
-            return nil
+            event.window === alert.window ? filterKey(event) : event
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         return alert.runModal()

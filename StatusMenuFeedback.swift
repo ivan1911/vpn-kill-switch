@@ -21,7 +21,7 @@ final class StatusMenuFeedback {
         item.setAccessibilityLabel(explanation)
     }
 
-    func copyAddress(from item: NSMenuItem, anchor: NSStatusBarButton?) {
+    func copyAddress(from item: NSMenuItem, anchor: NSView?) {
         guard item.isEnabled, !item.isHidden, let address = item.representedObject as? String else { return }
         pasteboard.clearContents()
         guard pasteboard.setString(address, forType: .string) else { return }

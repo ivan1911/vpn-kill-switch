@@ -1,39 +1,86 @@
 // Run in a graphical session. The confirmation returns a decision without requesting rights.
+// With VPN_TESTS_HIDDEN=1 no alert is shown: a native modal alert cannot run invisibly (AppKit animates its
+// window back to opaque and activates the app), so the same input goes through the same decision code on the
+// alert's buttons and key handling, with the modal session replaced by GuardConfirmation.present.
 import AppKit
 
+HiddenMode.install()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 app.finishLaunching()
-app.activate(ignoringOtherApps: true)
+HiddenMode.activate(app)
 
-func answer(_ confirmation: GuardConfirmation, with respond: @escaping (NSAlert) -> Void) -> Bool {
+enum Input {
+    case key(String, UInt16)
+    case click(String)
+}
+
+func keyEvent(_ characters: String, keyCode: UInt16, windowNumber: Int) -> NSEvent {
+    NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                     timestamp: ProcessInfo.processInfo.systemUptime,
+                     windowNumber: windowNumber, context: nil,
+                     characters: characters, charactersIgnoringModifiers: characters,
+                     isARepeat: false, keyCode: keyCode)!
+}
+
+final class Clicks: NSObject {
+    var response: NSApplication.ModalResponse?
+    var alert: NSAlert!
+    @objc func clicked(_ button: NSButton) {
+        response = NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + alert.buttons.firstIndex(of: button)!)
+    }
+}
+
+// Stands in for the modal session: buttons report their response instead of ending it, and a key goes
+// through the confirmation's own filter, then the alert window, as the event loop would deliver it.
+func respondWithoutWindow(_ confirmation: GuardConfirmation, to input: Input) -> NSApplication.ModalResponse {
     let alert = confirmation.alert
-    let input = Timer(timeInterval: 0.1, repeats: false) { _ in respond(alert) }
+    let clicks = Clicks()
+    clicks.alert = alert
+    alert.buttons.forEach { $0.target = clicks; $0.action = #selector(Clicks.clicked(_:)) }
+    switch input {
+    case .click(let title):
+        alert.buttons.first { $0.title == title }!.performClick(nil)
+    case .key(let characters, let keyCode):
+        let event = keyEvent(characters, keyCode: keyCode, windowNumber: 0)
+        if confirmation.filterKey(event) != nil { alert.window.sendEvent(event) }
+    }
+    guard let response = clicks.response else { preconditionFailure("The alert did not respond to the test input.") }
+    return response
+}
+
+func drive<T>(_ confirmation: GuardConfirmation, _ input: Input, _ run: () -> T) -> T {
+    if HiddenMode.enabled {
+        let shown = GuardConfirmation.present
+        GuardConfirmation.present = { respondWithoutWindow($0, to: input) }
+        defer { GuardConfirmation.present = shown }
+        return run()
+    }
+    let alert = confirmation.alert
+    let respond = Timer(timeInterval: 0.1, repeats: false) { _ in
+        switch input {
+        case .click(let title):
+            alert.buttons.first { $0.title == title }!.performClick(nil)
+        case .key(let characters, let keyCode):
+            app.postEvent(keyEvent(characters, keyCode: keyCode, windowNumber: alert.window.windowNumber), atStart: true)
+        }
+    }
     let timeout = Timer(timeInterval: 2, repeats: false) { _ in
         preconditionFailure("The alert did not respond to the test input.")
     }
-    for timer in [input, timeout] {
+    for timer in [respond, timeout] {
         RunLoop.current.add(timer, forMode: .modalPanel)
     }
     defer { timeout.invalidate() }
-    return confirmation.runModal()
+    return run()
 }
 
 func press(_ characters: String, keyCode: UInt16, in confirmation: GuardConfirmation) -> Bool {
-    answer(confirmation) { alert in
-        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                     timestamp: ProcessInfo.processInfo.systemUptime,
-                                     windowNumber: alert.window.windowNumber, context: nil,
-                                     characters: characters, charactersIgnoringModifiers: characters,
-                                     isARepeat: false, keyCode: keyCode)!
-        app.postEvent(event, atStart: true)
-    }
+    drive(confirmation, .key(characters, keyCode)) { confirmation.runModal() }
 }
 
 func click(_ title: String, in confirmation: GuardConfirmation) -> Bool {
-    answer(confirmation) { alert in
-        alert.buttons.first { $0.title == title }!.performClick(nil)
-    }
+    drive(confirmation, .click(title)) { confirmation.runModal() }
 }
 
 func installation() -> GuardConfirmation {
@@ -66,25 +113,8 @@ func drafted() -> GuardConfirmation {
     GuardConfirmation(.install, clientName: "Shadowrocket", unappliedDraftServer: "203.0.113.7:443/TCP")
 }
 func decide(_ title: String?, keyCode: UInt16 = 0, in confirmation: GuardConfirmation) -> GuardDecision {
-    var decision = GuardDecision.cancel
-    let alert = confirmation.alert
-    let input = Timer(timeInterval: 0.1, repeats: false) { _ in
-        if let title { alert.buttons.first { $0.title == title }!.performClick(nil) }
-        else {
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                         timestamp: ProcessInfo.processInfo.systemUptime,
-                                         windowNumber: alert.window.windowNumber, context: nil,
-                                         characters: keyCode == 36 ? "\r" : "\u{1B}",
-                                         charactersIgnoringModifiers: keyCode == 36 ? "\r" : "\u{1B}",
-                                         isARepeat: false, keyCode: keyCode)!
-            app.postEvent(event, atStart: true)
-        }
-    }
-    let timeout = Timer(timeInterval: 2, repeats: false) { _ in preconditionFailure("No response.") }
-    for timer in [input, timeout] { RunLoop.current.add(timer, forMode: .modalPanel) }
-    decision = confirmation.runDecision()
-    timeout.invalidate()
-    return decision
+    let input = title.map(Input.click) ?? .key(keyCode == 36 ? "\r" : "\u{1B}", keyCode)
+    return drive(confirmation, input) { confirmation.runDecision() }
 }
 
 let draftAlert = drafted().alert
@@ -104,4 +134,5 @@ precondition(decide(nil, keyCode: 53, in: removal()) == .cancel, "Escape must ca
 precondition(decide(nil, keyCode: 36, in: removal()) == .cancel, "Return must cancel removal through runDecision.")
 precondition(decide("Remove Kill Switch", in: removal()) == .accept, "Explicit removal is accepted through runDecision.")
 
-print("Install and remove confirmation tests passed")
+HiddenMode.verify("after the confirmation tests")
+print("Install and remove confirmation tests passed" + HiddenMode.summary())
