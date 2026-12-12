@@ -652,28 +652,66 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// The menu bar shown while Settings is in front. Standard items go to the responder chain (target nil).
     private func configureMainMenu() {
+        let name = "VPN Kill Switch"
         let bar = NSMenu()
-        let appItem = bar.addItem(withTitle: "VPN Kill Switch", action: nil, keyEquivalent: "")
-        let appMenu = NSMenu(title: "VPN Kill Switch")
-        appItem.submenu = appMenu
+        func submenu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title: title)
+            bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+
+        let appMenu = submenu(name)
+        appMenu.addItem(withTitle: "About \(name)", action: #selector(openAbout), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
         let preferences = appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         preferences.target = self
         preferences.image = nil
         #if compiler(>=6.4)
         if #available(macOS 27, *) { preferences.preferredImageVisibility = .hidden }
         #endif
-        let close = appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        close.target = nil
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit", action: #selector(quitApp), keyEquivalent: "q").target = self
-        let edit = NSMenu(title: "Edit")
-        bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
-        for (title, selector, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
-                                       ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+        let services = NSMenu(title: "Services")
+        appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
+        NSApp.servicesMenu = services
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+            .keyEquivalentModifierMask = [.option, .command]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit \(name)", action: #selector(quitApp), keyEquivalent: "q").target = self
+
+        let file = submenu("File")
+        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+        // Text fields reach undo, redo and the clipboard only through these key equivalents.
+        let edit = submenu("Edit")
+        for (title, selector, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("", "", ""),
+                                       ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
+                                       ("Delete", "delete:", ""), ("Select All", "selectAll:", "a")] {
+            if title.isEmpty { edit.addItem(.separator()); continue }
             edit.addItem(withTitle: title, action: NSSelectorFromString(selector), keyEquivalent: key)
         }
+
+        let window = submenu("Window")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(.separator())
+        window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = window
+
+        let help = submenu("Help")
+        help.addItem(withTitle: "\(name) Help", action: #selector(openHelp), keyEquivalent: "").target = self
+        NSApp.helpMenu = help
+
         NSApp.mainMenu = bar
+    }
+
+    @objc private func openHelp() {
+        DebugLog.write("menu.select help")
+        NSWorkspace.shared.open(AboutPanel.guideURL)
     }
 
     @objc private func openSettings() {
