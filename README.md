@@ -31,6 +31,10 @@ The release uses an ad hoc signature. If macOS says it cannot verify the develop
 
 Open **Protection** to see the selected client, its connection state and your external IPv4 address. Click the address to copy it. To display its country flag, open **Settings → GeoIP** and click **Download Database**.
 
+### Open the app when you log in
+
+To bring the menu bar icon back after every login, open **Settings → General** and turn on **Open at Login**. Protection does not depend on it: the kill switch runs as a system service even when the app is not open, so without this switch only the icon and status wait until you open the app yourself. If macOS asks for approval, click **Open System Settings** and allow VPN Kill Switch under **Login Items**. The switch works when the app runs from Applications.
+
 ### Allow a printer or another local device
 
 Open **Settings → Exceptions**, type the device’s IPv4 address in the **New exception** row and press Return (or click **+**), then click **Apply**. For example, adding `192.168.1.50` lets that one device bypass the VPN. Add a network only if you want every address in it to bypass the VPN, including while disconnected. To revoke access, select the entry, click **−** (or press Delete), then click **Apply**.
@@ -41,7 +45,7 @@ Open **Settings → Exceptions**, type the device’s IPv4 address in the **New 
 
 ## Turn off protection or uninstall
 
-Choose **Remove Kill Switch…** from the menu and approve the prompt. This works offline and keeps your server settings for next time. **Quitting the app leaves protection active**, including after a restart. To uninstall the app, remove the kill switch first, then quit the app and move it from Applications to the Trash.
+Choose **Remove Kill Switch…** from the menu and approve the prompt. This works offline and keeps your server settings for next time. **Quitting the app leaves protection active**, including after a restart. To uninstall the app, remove the kill switch first, turn off **Open at Login** in **Settings → General**, then quit the app and move it from Applications to the Trash.
 
 If you’re offline and cannot open the app, run this in Terminal on the affected Mac to remove protection and restore direct access:
 
@@ -49,4 +53,4 @@ If you’re offline and cannot open the app, run this in Terminal on the affecte
 sudo /Library/PrivilegedHelperTools/local.shadowrocket-killswitch/remove
 ```
 
-For logs, additional recovery options and build instructions, see the [technical reference](docs/technical-reference.md).
+Debug logging and the log file are in **Settings → General → Diagnostics**. For more on logs, additional recovery options and build instructions, see the [technical reference](docs/technical-reference.md).

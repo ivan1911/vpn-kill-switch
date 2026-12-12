@@ -17,6 +17,8 @@ The menu never parses the checker's English sentences. `Admin.swift` runs `check
 
 The Exceptions tab keeps its state machine in `ExceptionsModel.swift` (the SwiftUI `ExceptionsPane.swift` renders it, and `ExceptionsView.swift` is the thin object the window and app delegate hold) and uses the checker for reads and address validation. `Guard/exceptions.sh` revalidates the list under the shared lock, rejects stale edits, writes root-owned preferences and reconciles the live service. The guard and checker read legacy 1.8.0 entries until the first app save. The guard fixtures exercise migration, offline saves, conflicts, rollback and clearing the last entry.
 
+The General tab (`GeneralPane.swift`) holds Open at Login and Diagnostics. `LoginItem.swift` is the only code that calls `SMAppService`; `SettingsWindow` takes it as a `LoginItems` value, and the Settings suite passes a fake, so tests never read or change the user's login items. Never register a development build as a real login item: the switch stays disabled outside `/Applications` and `~/Applications` for that reason.
+
 The app, system service and Terminal commands have separate lifetimes. Quitting or replacing the menu app leaves the installed service running. Building a new installer leaves the copies in `~/.local/bin` as they were. Compare those copies with `Commands/` when diagnosing different behavior from Terminal and the menu.
 
 Exception preferences from before the public bundle rename remain readable at `/Library/Preferences/ru.olddevs.vpn-killswitch.exceptions.plist`. The new `io.github.ivan1911.vpn-kill-switch.exceptions.plist` takes precedence, including an empty list; the original `/etc/vpn-ks-direct.conf` is the final fallback. Apply and exception saves upgrade services missing `# direct-ipv4-preferences-v2` before changing live settings, so the checker and service read the same list.
@@ -80,7 +82,7 @@ Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The
 )
 ```
 
-For a visual change, run the compiled Settings suite with an existing output directory and `light` or `dark` as its arguments. Use separate directories for the two appearances because each run writes the same filenames. The hidden mode above also renders them; no window needs to be visible. Inspect the screenshots of the three panes and About at their normal window widths. The GeoIP suite accepts a real `geoip.dat` path for an additional offline lookup. `Tests/Monitor/main.swift` prints a monitor command for a supplied snapshot path, PID and lease path. Use VPNEvents for the automated monitor check.
+For a visual change, run the compiled Settings suite with an existing output directory and `light` or `dark` as its arguments. Use separate directories for the two appearances because each run writes the same filenames. The hidden mode above also renders them; no window needs to be visible. Inspect the screenshots of the four panes (General also in its approval, error and outside-Applications states) and About at their normal window widths. The GeoIP suite accepts a real `geoip.dat` path for an additional offline lookup. `Tests/Monitor/main.swift` prints a monitor command for a supplied snapshot path, PID and lease path. Use VPNEvents for the automated monitor check.
 
 ## Verify the release artifact
 
