@@ -959,7 +959,7 @@ expectDiagnostics = {
     let responder = wireHost.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
     return "key=\(wireHost.isKeyWindow) keyWindow=\(NSApp.keyWindow?.title ?? "nil") main=\(wireHost.isMainWindow) "
         + "active=\(NSApp.isActive) responder=\(responder) editing=\(wp.editingField.map { wp.fields.firstIndex(of: $0) ?? -1 } ?? -2) "
-        + "rows=\(wm.rows) selection=\(Array(wm.selection)) message=\(wm.message) checking=\(wm.isChecking) "
+        + "rows=\(wm.rows) selection=\(Array(wm.selection)) tableSelection=\(Array(wp.table.selectedRowIndexes)) message=\(wm.message) checking=\(wm.isChecking) "
         + "fields=\(wp.fields.map(\.stringValue)) windows=\(NSApp.windows.filter(\.isVisible).count)"
 }
 // 1. Ending an edit by Tab, Shift-Tab, moving focus or a click elsewhere checks the row and keeps an invalid draft.
@@ -1049,34 +1049,28 @@ wp.sync()
 expect(wm.rows[1] == "172.16.0.0/12" && wm.message.isEmpty, "Escape restores the row.")
 expect(wp.editingField == nil && wireHost.firstResponder is NSTableView, "Escape leaves the editor for the list.")
 
-// 4. A plain click on a row's text selects that row alone and edits it. Command-click toggles the list selection.
+// 4. The list keeps one selected row, and its selection reaches the model. A click on a row's text selects that row
+// and edits it. (A plain click on the list itself would only activate this never-active test window, so the list
+// selection is set directly: selecting with the mouse is AppKit's own behaviour.)
 wireReset()
-wp.click(at: wp.margin(of: 0), modifiers: .command)
-wp.click(at: wp.margin(of: 2), modifiers: .command)
-expect(wm.selection == IndexSet([0, 2]) && wp.editingField == nil, "Command-clicks select several rows.")
+expect(!wp.table.allowsMultipleSelection, "The list selects one row at a time.")
+wp.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+expect(wm.selection == IndexSet(integer: 0) && wp.editingField == nil, "A row selected in the list reaches the model.")
+wp.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+expect(wm.selection == IndexSet(integer: 2) && wp.editingField == nil, "Selecting another row moves the selection.")
 wp.click(at: wp.center(of: wp.rowFields[1]))
-expect(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A plain click edits the row and selects it alone.")
+expect(wp.editingField === wp.rowFields[1] && wm.selection == IndexSet(integer: 1), "A click on a row's text edits and selects it.")
 wp.press(.delete)
 expect(wm.rows.count == 3, "Delete in an editor edits text and removes no row.")
+// 5. Delete removes the selected row while the list is focused.
 wireReset()
-wp.click(at: wp.margin(of: 0), modifiers: .command)
-wp.click(at: wp.center(of: wp.rowFields[2]), modifiers: .command)
-expect(wp.editingField == nil && wm.selection == IndexSet([0, 2]), "A Command-click on a row's text selects it instead of editing.")
-// 5. Delete removes the selected rows while the list is focused.
 wireHost.makeFirstResponder(wp.table)
+wp.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+expect(wm.selection == IndexSet(integer: 2))
 wp.press(.delete)
 settle(wireView)
 wp.sync()
-expect(wm.rows == ["172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes every selected row.")
-wireReset()
-wireHost.makeFirstResponder(wp.table)
-wp.table.selectRowIndexes(IndexSet(0...2), byExtendingSelection: false)
-spin(0.2)
-expect(wm.selection == IndexSet(0...2), "A range selected in the list reaches the model.")
-wp.press(.delete)
-settle(wireView)
-wp.sync()
-expect(wm.rows.isEmpty && wm.showsEmptyHint && wp.fields.count == 1)
+expect(wm.rows == ["10.0.0.0/8", "172.16.0.0/12"] && wm.selection.isEmpty, "Delete removes the selected row.")
 
 // 6. Apply ends the open edit first, and continues only if the row was accepted.
 wireReset()

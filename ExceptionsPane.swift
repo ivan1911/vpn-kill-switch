@@ -75,7 +75,7 @@ struct ExceptionsPane: View {
             ForEach(model.rowIDs, id: \.self) { id in
                 RowField(model: model, target: .row(id), text: text(of: id), enabled: fieldsEnabled)
                     .listRowInsets(insets)
-                    .tag(id)
+                    .tag(id as UUID?) // matches the optional selection binding
             }
             HStack(spacing: 8) {
                 Text("New exception")
@@ -104,10 +104,11 @@ struct ExceptionsPane: View {
         model.rowIDs.firstIndex(of: id).map { model.rows[$0] } ?? ""
     }
 
-    private var selection: Binding<Set<UUID>> {
+    /// The list selects one row at a time: − and Delete remove that row.
+    private var selection: Binding<UUID?> {
         Binding(
-            get: { Set(model.selection.compactMap { model.rowIDs.indices.contains($0) ? model.rowIDs[$0] : nil }) },
-            set: { ids in model.select(IndexSet(model.rowIDs.indices.filter { ids.contains(model.rowIDs[$0]) })) }
+            get: { model.selection.first.flatMap { model.rowIDs.indices.contains($0) ? model.rowIDs[$0] : nil } },
+            set: { id in model.select(id.flatMap { model.rowIDs.firstIndex(of: $0) }.map { IndexSet(integer: $0) } ?? []) }
         )
     }
 }
@@ -245,8 +246,7 @@ struct RowField: NSViewRepresentable {
 }
 
 /// The text field of a row. It knows when it is being edited, to draw an editing background and a focus ring in place
-/// of its row's selection highlight, and it lets Command- and Shift-clicks fall through to the list so
-/// multi-selection stays native.
+/// of its row's selection highlight.
 final class RowTextField: NSTextField {
     var onFocus: (() -> Void)?
     /// The row is selected and the list is active, so AppKit draws it in the accent color and its text must be light.
@@ -287,14 +287,6 @@ final class RowTextField: NSTextField {
     override func textDidEndEditing(_ notification: Notification) {
         super.textDidEndEditing(notification)
         editing = false
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if currentEditor() == nil, let event = NSApp.currentEvent, event.type == .leftMouseDown,
-           !event.modifierFlags.intersection([.command, .shift]).isEmpty {
-            return nil
-        }
-        return super.hitTest(point)
     }
 
     private func refreshStyle() {
@@ -359,7 +351,7 @@ enum RowEditing {
 }
 
 /// One local mouse-down monitor for the pane. AppKit does not end an edit when a click lands on inert pane space,
-/// and a SwiftUI list row takes a plain click for selection before its text field sees it, so both are routed here.
+/// and a SwiftUI list row takes a click for selection before its text field sees it, so both are routed here.
 struct ListClickRouter: NSViewRepresentable {
     let focusRow: Int?
     /// The model's focus request counter. It is an input so SwiftUI updates this view when a request arrives.
@@ -435,10 +427,8 @@ struct ListClickRouter: NSViewRepresentable {
                hit !== window.firstResponder {
                 window.makeFirstResponder(nil)
             }
-            // 2. A plain single click on a row's text selects that row alone and edits it.
-            let modifiers: NSEvent.ModifierFlags = [.command, .shift, .control, .option]
-            guard event.clickCount == 1, event.modifierFlags.intersection(modifiers).isEmpty,
-                  let field = rowField(under: event.locationInWindow, hit: hit), field.isEnabled,
+            // 2. A single click on a row's text selects that row and edits it.
+            guard event.clickCount == 1, let field = rowField(under: event.locationInWindow, hit: hit), field.isEnabled,
                   let coordinator = field.delegate as? RowField.Coordinator else { return event }
             if let row = coordinator.row { coordinator.parent.model.select(IndexSet(integer: row)) }
             window.makeFirstResponder(field)
