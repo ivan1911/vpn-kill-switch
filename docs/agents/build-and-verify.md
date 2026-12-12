@@ -76,7 +76,7 @@ Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The
     run_suite DebugLog Admin.swift
     run_suite Mutation Admin.swift Status.swift
     run_suite VPNEvents Admin.swift Status.swift
-    run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsModel.swift ExceptionsPane.swift ExceptionsView.swift GeoIPPane.swift ProfilesPane.swift VPNProfiles.swift SettingsWindow.swift Tests/HiddenGUI.swift
+    run_suite Settings Admin.swift VPNClient.swift Peer.swift GeoIP.swift ExceptionsModel.swift ExceptionsPane.swift ExceptionsView.swift GeneralPane.swift GeoIPPane.swift LoginItem.swift ProfilesPane.swift VPNProfiles.swift SettingsWindow.swift Tests/HiddenGUI.swift
 )
 ```
 

@@ -36,8 +36,6 @@ final class ProfilesPaneModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var message = ""
     @Published private(set) var messageIsError = false
-    @Published private(set) var debugLogging = false
-    @Published private(set) var logExists = false
     @Published var draft: ProfileDraft?
     @Published var removal: ServerProfile?
     @Published var confirmsEditedRemoval = false
@@ -123,22 +121,6 @@ final class ProfilesPaneModel: ObservableObject {
         return draft?.original == nil
             ? "Use the same IPv4 address in your VPN client. Keep its original TLS SNI or Host value." : nil
     }
-
-    func refreshDiagnostics() {
-        debugLogging = DebugLog.isEnabled
-        logExists = FileManager.default.fileExists(atPath: DebugLog.fileURL.path)
-    }
-
-    func setDebugLogging(_ enabled: Bool) {
-        DebugLog.isEnabled = enabled
-        refreshDiagnostics()
-    }
-
-    func revealLog() {
-        refreshDiagnostics()
-        guard logExists else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([DebugLog.fileURL])
-    }
 }
 
 struct ProfilesPane: View {
@@ -164,28 +146,8 @@ struct ProfilesPane: View {
                     Button("Add Server…") { model.beginAdd() }.disabled(model.busy)
                 }
             }
-            Section("Diagnostics") {
-                Toggle(isOn: Binding(get: { model.debugLogging }, set: model.setDebugLogging)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Debug logging")
-                        Text("Records events to a local file.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
-                HStack {
-                    Text("Log file")
-                    Text(DebugLog.fileURL.path)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    Button("Show in Finder") { model.revealLog() }.disabled(!model.logExists)
-                }
-            }
         }
         .formStyle(.grouped)
-        .onAppear { model.refreshDiagnostics() }
         .sheet(isPresented: Binding(get: { model.draft != nil }, set: { if !$0 { model.cancel() } })) {
             ProfileSheet(model: model)
         }

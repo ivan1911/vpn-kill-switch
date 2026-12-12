@@ -2,6 +2,7 @@
 // test double so this exercises the window without requesting rights or touching pf.
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 
 enum Commands {
@@ -61,19 +62,47 @@ defer {
     UserDefaults.standard.removeObject(forKey: "VPNKillSwitchDebugLogging")
 }
 var savedConfiguration: VPNConfiguration?
+/// Stands in for `SMAppService.mainApp`, so the suite never reads or changes the user's login items.
+final class FakeLoginItems {
+    var status = LoginItemStatus.notRegistered
+    var bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch Test.app")
+    var statusAfterRegister = LoginItemStatus.enabled
+    var registerError: Error?
+    var unregisterError: Error?
+    var calls: [String] = []
+    var statusReads = 0
+    var openedSystemSettings = 0
+    var seam: LoginItems {
+        LoginItems(status: { self.statusReads += 1; return self.status },
+                   register: {
+                       self.calls.append("register")
+                       if let error = self.registerError { throw error }
+                       self.status = self.statusAfterRegister
+                   },
+                   unregister: {
+                       self.calls.append("unregister")
+                       if let error = self.unregisterError { throw error }
+                       self.status = .notRegistered
+                   },
+                   openSystemSettings: { self.openedSystemSettings += 1 },
+                   bundleURL: { self.bundle })
+    }
+}
+let loginItems = FakeLoginItems()
 let geoIP = GeoIPStore(directory: geoIPDirectory)
 var exceptionList = "192.168.0.0/16"
 let settings = SettingsWindow(readConfiguration: { savedConfiguration }, installedClients: { [.happPlus] },
-                              readExceptions: { exceptionList }, geoIP: geoIP, preferences: preferences)
+                              readExceptions: { exceptionList }, geoIP: geoIP, preferences: preferences,
+                              loginItems: loginItems.seam)
 settings.present()
 HiddenMode.verify("after opening Settings")
 let window = settings.window!
 let content = window.contentView!
 content.layoutSubtreeIfNeeded()
 let tabs = descendants(content).compactMap { $0 as? NSTabView }.first!
-let expectedPanes = ["VPN Server", "Exceptions", "GeoIP"]
+let expectedPanes = ["General", "VPN Server", "Exceptions", "GeoIP"]
 precondition(window.toolbar?.items.map(\.label) == expectedPanes,
-             "Settings should offer three named toolbar panes.")
+             "Settings should offer four named toolbar panes.")
 let toolbar = window.toolbar!
 precondition(toolbar.items.allSatisfy { $0.image != nil })
 precondition(toolbar.selectedItemIdentifier == toolbar.items[0].itemIdentifier)
@@ -88,13 +117,15 @@ func selectPaneWithKeyboard(_ index: Int) {
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                  characters: key, charactersIgnoringModifiers: key,
-                                 isARepeat: false, keyCode: [18, 19, 20][index])!
+                                 isARepeat: false, keyCode: [18, 19, 20, 21][index])!
     precondition(window.performKeyEquivalent(with: event))
     precondition(toolbar.selectedItemIdentifier == toolbar.items[index].itemIdentifier)
     precondition(tabs.selectedTabViewItem?.label == expectedPanes[index])
 }
 let model = settings.profilesPane
-precondition(tabs.tabViewItems[0].view is NSHostingView<ProfilesPane>)
+let general = settings.generalPane
+precondition(tabs.tabViewItems[0].view is NSHostingView<GeneralPane>)
+precondition(tabs.tabViewItems[1].view is NSHostingView<ProfilesPane>)
 func waitUntil(line: UInt = #line, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(3)
     while !condition() && Date() < deadline {
@@ -123,20 +154,164 @@ var expectDiagnostics: (() -> String)?
 func waitForSheet(_ open: Bool, line: UInt = #line) {
     waitUntil(line: line) { (window.attachedSheet != nil) == open }
 }
+// Diagnostics lives in General, the first pane, with the same switch and log file row as before.
 let logFile = FileManager.default
-precondition(!DebugLog.isEnabled && !model.debugLogging && !model.logExists)
-model.setDebugLogging(true)
-precondition(DebugLog.isEnabled && model.debugLogging && model.logExists && logFile.fileExists(atPath: DebugLog.fileURL.path))
-model.setDebugLogging(false)
-precondition(!DebugLog.isEnabled && !model.debugLogging && model.logExists)
+precondition(!DebugLog.isEnabled && !general.debugLogging && !general.logExists)
+general.setDebugLogging(true)
+precondition(DebugLog.isEnabled && general.debugLogging && general.logExists && logFile.fileExists(atPath: DebugLog.fileURL.path))
+general.setDebugLogging(false)
+precondition(!DebugLog.isEnabled && !general.debugLogging && general.logExists)
 try logFile.removeItem(at: DebugLog.fileURL)
-model.refreshDiagnostics()
-precondition(!model.logExists)
+general.refreshDiagnostics()
+precondition(!general.logExists)
+// The General pane hosts real switches: Open at Login first, Debug logging second.
+let generalSwitches = { descendants(tabs.tabViewItems[0].view!).compactMap { $0 as? NSSwitch } }
+func expectSwitches(line: UInt = #line) {
+    waitUntil(line: line) {
+        let switches = generalSwitches()
+        return switches.count == 2 && switches[0].state == (general.opensAtLogin ? .on : .off)
+            && switches[0].isEnabled == general.canToggle && switches[1].state == (general.debugLogging ? .on : .off)
+    }
+}
+content.layoutSubtreeIfNeeded()
+expectSwitches()
+generalSwitches()[1].performClick(nil)
+precondition(DebugLog.isEnabled && general.debugLogging, "The Debug logging switch should turn logging on.")
+generalSwitches()[1].performClick(nil)
+precondition(!DebugLog.isEnabled && !general.debugLogging)
+try? logFile.removeItem(at: DebugLog.fileURL)
+general.refreshDiagnostics()
+// Open at Login reflects the fake login item: off by default, read when Settings opened.
+precondition(loginItems.statusReads > 0 && loginItems.calls.isEmpty)
+precondition(!general.opensAtLogin && general.canToggle && general.installed && general.loginError.isEmpty)
+expectSwitches()
+generalSwitches()[0].performClick(nil)
+precondition(loginItems.calls == ["register"] && general.loginStatus == .enabled && general.opensAtLogin
+             && general.loginError.isEmpty, "Turning the switch on registers the app.")
+expectSwitches()
+generalSwitches()[0].performClick(nil)
+precondition(loginItems.calls == ["register", "unregister"] && general.loginStatus == .notRegistered
+             && !general.opensAtLogin && general.loginError.isEmpty, "Turning the switch off unregisters the app.")
+expectSwitches()
+// Setting the state the switch already shows does nothing.
+general.setOpenAtLogin(false)
+precondition(loginItems.calls.count == 2)
+// Unregistering an item that is already gone counts as success.
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.opensAtLogin, "The switch should follow a change made in System Settings.")
+expectSwitches()
+loginItems.unregisterError = NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound))
+loginItems.status = .notRegistered
+general.setOpenAtLogin(false)
+precondition(loginItems.calls.last == "unregister" && !general.opensAtLogin && general.loginError.isEmpty)
+loginItems.unregisterError = nil
+// Registering an item that is already registered counts as success too.
+loginItems.registerError = NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorAlreadyRegistered))
+loginItems.status = .notRegistered
+loginItems.statusAfterRegister = .enabled
+general.setOpenAtLogin(true)
+precondition(!general.opensAtLogin && general.loginError == "Open at Login did not turn on. Try again.",
+             "If the item is still not registered after an \"already registered\" answer, the switch shows the real state.")
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.opensAtLogin && general.loginError.isEmpty, "A change made elsewhere replaces an earlier error.")
+loginItems.registerError = nil
+general.setOpenAtLogin(false)
+precondition(!general.opensAtLogin)
+// Waiting for approval: the switch stays on and the footer offers System Settings.
+loginItems.statusAfterRegister = .requiresApproval
+general.setOpenAtLogin(true)
+precondition(general.opensAtLogin && general.needsApproval && general.loginError.isEmpty)
+precondition(GeneralPaneModel.approvalHint == "Allow VPN Kill Switch in System Settings → General → Login Items.")
+expectSwitches()
+general.openLoginItems()
+precondition(loginItems.openedSystemSettings == 1)
+// Approval granted in System Settings while the app was in the background.
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.opensAtLogin && !general.needsApproval)
+general.setOpenAtLogin(false)
+loginItems.statusAfterRegister = .enabled
+// Errors: the switch shows the real state and the footer says what failed.
+loginItems.registerError = NSError(domain: "SMAppServiceErrorDomain", code: 1,
+                                   userInfo: [NSLocalizedDescriptionKey: "Operation not permitted."])
+general.setOpenAtLogin(true)
+precondition(!general.opensAtLogin && general.loginError == "Could not turn on Open at Login: Operation not permitted.")
+expectSwitches()
+loginItems.registerError = nil
+general.setOpenAtLogin(true)
+precondition(general.opensAtLogin && general.loginError.isEmpty, "A successful attempt clears the error.")
+loginItems.unregisterError = NSError(domain: "SMAppServiceErrorDomain", code: 1,
+                                     userInfo: [NSLocalizedDescriptionKey: "Operation not permitted."])
+general.setOpenAtLogin(false)
+precondition(general.opensAtLogin && general.loginError == "Could not turn off Open at Login: Operation not permitted.")
+loginItems.unregisterError = nil
+general.setOpenAtLogin(false)
+precondition(!general.opensAtLogin && general.loginError.isEmpty)
+loginItems.statusAfterRegister = .notFound
+general.setOpenAtLogin(true)
+precondition(!general.opensAtLogin && general.loginError == "macOS could not find VPN Kill Switch to open at login.")
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(!general.loginError.isEmpty, "An unchanged state keeps the error of the last attempt while Settings stays open.")
+window.orderOut(nil)
+settings.present()
+precondition(!general.opensAtLogin && general.loginError.isEmpty, "Reopening Settings clears the error of an earlier attempt.")
+loginItems.status = .notRegistered
+loginItems.statusAfterRegister = .enabled
+// Opening Settings reads the state again, even without an activation notice.
+loginItems.status = .enabled
+settings.present()
+precondition(general.opensAtLogin && general.loginError.isEmpty)
+// A hidden window does not read the login item when the app becomes active; opening it does.
+window.orderOut(nil)
+let readsWhileHidden = loginItems.statusReads
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(loginItems.statusReads == readsWhileHidden)
+loginItems.status = .notRegistered
+settings.present()
+precondition(!general.opensAtLogin && loginItems.statusReads > readsWhileHidden)
+// Outside Applications registering would record a path that can disappear, so the switch is disabled.
+loginItems.bundle = URL(fileURLWithPath: "/Volumes/VPN Kill Switch/VPN Kill Switch Test.app")
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(!general.installed && !general.canToggle && !general.opensAtLogin)
+precondition(GeneralPaneModel.moveHint == "Move VPN Kill Switch to the Applications folder to open it at login.")
+expectSwitches()
+let callsOutside = loginItems.calls.count
+general.setOpenAtLogin(true)
+generalSwitches()[0].performClick(nil)
+precondition(loginItems.calls.count == callsOutside && !general.opensAtLogin, "A disabled switch registers nothing.")
+// An item registered earlier can still be turned off from there.
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.canToggle && general.opensAtLogin)
+expectSwitches()
+general.setOpenAtLogin(false)
+precondition(loginItems.calls.last == "unregister" && !general.opensAtLogin && !general.canToggle)
+loginItems.bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch Test.app")
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.installed && general.canToggle)
+let home = URL(fileURLWithPath: "/Users/you")
+for (path, installed) in [("/Applications/VPN Kill Switch.app", true),
+                          ("/Applications/Utilities/VPN Kill Switch.app", true),
+                          ("/Users/you/Applications/VPN Kill Switch.app", true),
+                          ("/Volumes/VPN Kill Switch/VPN Kill Switch.app", false),
+                          ("/private/var/folders/x/T/AppTranslocation/0F1E/d/VPN Kill Switch.app", false),
+                          ("/Users/you/Projects/vpn-kill-switch/build/VPN Kill Switch.app", false),
+                          ("/Applications/../tmp/VPN Kill Switch.app", false),
+                          ("/ApplicationsOld/VPN Kill Switch.app", false)] {
+    precondition(LoginItems.isInstalled(URL(fileURLWithPath: path), home: home) == installed, "Location check for \(path)")
+}
+precondition(LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound)), registering: false))
+precondition(!LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound)), registering: true))
+precondition(!LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: 1), registering: false))
+HiddenMode.verify("after the General pane checks")
+selectPaneWithKeyboard(2)
 selectPaneWithKeyboard(1)
 selectPaneWithKeyboard(0)
-selectPaneWithKeyboard(2)
+selectPaneWithKeyboard(3)
 precondition(window.defaultButtonCell == nil)
-precondition(tabs.tabViewItems[2].view is NSHostingView<GeoIPPane>)
+precondition(tabs.tabViewItems[3].view is NSHostingView<GeoIPPane>)
 let geo = settings.geoIPPane
 precondition(!geo.installed && geo.sizeText.isEmpty && geo.updatedText.isEmpty,
              "Without a database there is no size or date to show.")
@@ -562,8 +737,8 @@ finishSwitch(ok: true)
 settings.present(tab: .exceptions)
 settle()
 content.layoutSubtreeIfNeeded()
-precondition(tabs.tabViewItems[1].view === settings.exceptions.hostingView)
-precondition(tabs.tabViewItems[1].view is NSHostingView<ExceptionsPane>)
+precondition(tabs.tabViewItems[2].view === settings.exceptions.hostingView)
+precondition(tabs.tabViewItems[2].view is NSHostingView<ExceptionsPane>)
 // SwiftUI may bridge the `.defaultAction` Apply into an AppKit default button (macOS 13–15) or keep it to itself.
 // Either way no other default button is left from the AppKit pane.
 precondition(window.defaultButtonCell.map { $0.controlView?.isDescendant(of: settings.exceptions.hostingView) == true } ?? true,
@@ -694,7 +869,7 @@ settle()
 sp.sync()
 precondition(ex.rows.count == 2 && ex.pendingInput.isEmpty && !ex.canAdd && sp.newField.stringValue.isEmpty)
 precondition(sp.fields.count == 3 && sp.rowFields[1].stringValue == "203.0.113.8/32")
-selectPane(2)
+selectPane(3)
 precondition(window.defaultButtonCell == nil)
 settings.present(tab: .exceptions)
 settle()
@@ -1586,8 +1761,40 @@ func captureWindow(_ window: NSWindow, named name: String) throws {
 if CommandLine.arguments.count >= 2 {
     HiddenMode.activate(app)
     window.makeKeyAndOrderFront(nil)
-    for (index, name) in ["server", "exceptions"].enumerated() {
+    for (index, name) in ["general", "server", "exceptions"].enumerated() {
         selectPane(index)
+        if name == "general" {
+            // Each footer state of Open at Login, then the default state for the plain capture.
+            let states: [(String, LoginItemStatus, Error?, String)] = [
+                ("general-approval", .requiresApproval, nil, "/Applications/VPN Kill Switch.app"),
+                ("general-error", .enabled, NSError(domain: "SMAppServiceErrorDomain", code: 1,
+                                                     userInfo: [NSLocalizedDescriptionKey: "Operation not permitted."]),
+                 "/Applications/VPN Kill Switch.app"),
+                ("general-outside", .notRegistered, nil, "/Volumes/VPN Kill Switch/VPN Kill Switch.app")
+            ]
+            for (shot, status, error, bundle) in states {
+                window.orderOut(nil)
+                settings.present(tab: .general)
+                loginItems.status = .notRegistered
+                loginItems.bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch.app")
+                settings.refreshLoginItem()
+                loginItems.statusAfterRegister = status
+                loginItems.registerError = error
+                if bundle.hasPrefix("/Applications") { general.setOpenAtLogin(true) }
+                loginItems.bundle = URL(fileURLWithPath: bundle)
+                settings.refreshLoginItem()
+                spin(0.3)
+                try captureWindow(window, named: shot)
+            }
+            loginItems.registerError = nil
+            loginItems.statusAfterRegister = .enabled
+            loginItems.status = .notRegistered
+            loginItems.bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch.app")
+            window.orderOut(nil)
+            settings.present(tab: .general)
+            precondition(!general.opensAtLogin && general.loginError.isEmpty && general.installed)
+            spin(0.3)
+        }
         if name == "exceptions" {
             settle()
             exceptionList = ""
@@ -1624,7 +1831,7 @@ if CommandLine.arguments.count >= 2 {
         }
         try captureWindow(window, named: name)
     }
-    selectPane(2)
+    selectPane(3)
 }
 let selectedPaneBeforeAbout = toolbar.selectedItemIdentifier
 let knownWindows = app.windows
@@ -1648,4 +1855,4 @@ if CommandLine.arguments.count >= 2 {
 about.close()
 window.close()
 HiddenMode.verify("after closing the windows")
-print("Passed profile editing, migration, persistence, switching, failure recovery, diagnostics, Exceptions and GeoIP settings." + HiddenMode.summary())
+print("Passed Open at Login, diagnostics, profile editing, migration, persistence, switching, failure recovery, Exceptions and GeoIP settings." + HiddenMode.summary())
