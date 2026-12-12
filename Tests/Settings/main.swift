@@ -783,7 +783,8 @@ settle()
 content.layoutSubtreeIfNeeded()
 precondition(tabs.selectedTabViewItem?.label == "General" && window.attachedSheet === exceptionsSheet)
 precondition(exceptionsSheet.contentView === settings.exceptions.hostingView
-             && exceptionsSheet.frame.size.width == ExceptionsPane.size.width)
+             && exceptionsSheet.frame.size == ExceptionsPane.size, "The pane fills the whole sheet.")
+precondition(exceptionsSheet.frame.height < content.frame.height, "The sheet fits inside the Settings window.")
 HiddenMode.verify("while the Exceptions sheet is open")
 // SwiftUI may bridge the `.defaultAction` Apply into an AppKit default button (macOS 13–15) or keep it to itself.
 // Either way the only default button is the sheet's Apply, and the Settings window has none.

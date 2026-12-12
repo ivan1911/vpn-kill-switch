@@ -239,6 +239,8 @@ private struct ProfileSheet: View {
                 }
             }
             .formStyle(.grouped)
+            // The sheet's material shows behind the title and the buttons; the form must not paint a second background.
+            .scrollContentBackground(.hidden)
             .scrollDisabled(true)
             .multilineTextAlignment(.trailing)
             HStack {

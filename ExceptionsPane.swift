@@ -7,7 +7,8 @@ import SwiftUI
 struct ExceptionsPane: View {
     static let title = "Exceptions"
     static let hint = "These destinations bypass the VPN, even when disconnected. Localhost is always allowed."
-    static let size = NSSize(width: 540, height: 440)
+    /// Fits under the Settings toolbar (its content is 424 pt tall), so the sheet never hangs below the window.
+    static let size = NSSize(width: 540, height: 392)
     static let newEntryPlaceholder = "IPv4, CIDR or 192.168.*"
     static let rowHeight: CGFloat = 37
 
@@ -71,6 +72,8 @@ struct ExceptionsPane: View {
             }
         }
         .formStyle(.grouped)
+        // The sheet's material shows behind the title and the buttons; the form must not paint a second background.
+        .scrollContentBackground(.hidden)
     }
 
     private var list: some View {

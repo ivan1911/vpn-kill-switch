@@ -11,8 +11,11 @@ final class ExceptionsView {
     let hostingView: NSHostingView<ExceptionsPane>
     /// Created on first use, so a test can also host `hostingView` in a window of its own.
     private(set) lazy var sheet: ExceptionsSheetWindow = {
+        // The pane draws its own title, so the window's title bar is transparent and the content fills the sheet.
         let sheet = ExceptionsSheetWindow(contentRect: NSRect(origin: .zero, size: ExceptionsPane.size),
-                                          styleMask: [.titled], backing: .buffered, defer: false)
+                                          styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        sheet.titlebarAppearsTransparent = true
+        sheet.titleVisibility = .hidden
         sheet.isReleasedWhenClosed = false
         sheet.contentView = hostingView
         sheet.onCancel = { [weak model] in model?.cancel() }
