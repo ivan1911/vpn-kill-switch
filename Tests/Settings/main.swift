@@ -2,6 +2,7 @@
 // test double so this exercises the window without requesting rights or touching pf.
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 
 enum Commands {
@@ -61,19 +62,47 @@ defer {
     UserDefaults.standard.removeObject(forKey: "VPNKillSwitchDebugLogging")
 }
 var savedConfiguration: VPNConfiguration?
+/// Stands in for `SMAppService.mainApp`, so the suite never reads or changes the user's login items.
+final class FakeLoginItems {
+    var status = LoginItemStatus.notRegistered
+    var bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch Test.app")
+    var statusAfterRegister = LoginItemStatus.enabled
+    var registerError: Error?
+    var unregisterError: Error?
+    var calls: [String] = []
+    var statusReads = 0
+    var openedSystemSettings = 0
+    var seam: LoginItems {
+        LoginItems(status: { self.statusReads += 1; return self.status },
+                   register: {
+                       self.calls.append("register")
+                       if let error = self.registerError { throw error }
+                       self.status = self.statusAfterRegister
+                   },
+                   unregister: {
+                       self.calls.append("unregister")
+                       if let error = self.unregisterError { throw error }
+                       self.status = .notRegistered
+                   },
+                   openSystemSettings: { self.openedSystemSettings += 1 },
+                   bundleURL: { self.bundle })
+    }
+}
+let loginItems = FakeLoginItems()
 let geoIP = GeoIPStore(directory: geoIPDirectory)
 var exceptionList = "192.168.0.0/16"
 let settings = SettingsWindow(readConfiguration: { savedConfiguration }, installedClients: { [.happPlus] },
-                              readExceptions: { exceptionList }, geoIP: geoIP, preferences: preferences)
+                              readExceptions: { exceptionList }, geoIP: geoIP, preferences: preferences,
+                              loginItems: loginItems.seam)
 settings.present()
 HiddenMode.verify("after opening Settings")
 let window = settings.window!
 let content = window.contentView!
 content.layoutSubtreeIfNeeded()
 let tabs = descendants(content).compactMap { $0 as? NSTabView }.first!
-let expectedPanes = ["VPN Server", "Exceptions", "GeoIP"]
+let expectedPanes = ["General", "GeoIP"]
 precondition(window.toolbar?.items.map(\.label) == expectedPanes,
-             "Settings should offer three named toolbar panes.")
+             "Settings should offer two named toolbar panes.")
 let toolbar = window.toolbar!
 precondition(toolbar.items.allSatisfy { $0.image != nil })
 precondition(toolbar.selectedItemIdentifier == toolbar.items[0].itemIdentifier)
@@ -88,13 +117,15 @@ func selectPaneWithKeyboard(_ index: Int) {
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                  characters: key, charactersIgnoringModifiers: key,
-                                 isARepeat: false, keyCode: [18, 19, 20][index])!
+                                 isARepeat: false, keyCode: [18, 19][index])!
     precondition(window.performKeyEquivalent(with: event))
     precondition(toolbar.selectedItemIdentifier == toolbar.items[index].itemIdentifier)
     precondition(tabs.selectedTabViewItem?.label == expectedPanes[index])
 }
 let model = settings.profilesPane
-precondition(tabs.tabViewItems[0].view is NSHostingView<ProfilesPane>)
+let general = settings.generalPane
+precondition(tabs.tabViewItems[0].view is NSHostingView<GeneralPane>)
+precondition(tabs.tabViewItems.count == 2 && tabs.tabViewItems[1].view is NSHostingView<GeoIPPane>)
 func waitUntil(line: UInt = #line, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(3)
     while !condition() && Date() < deadline {
@@ -123,20 +154,169 @@ var expectDiagnostics: (() -> String)?
 func waitForSheet(_ open: Bool, line: UInt = #line) {
     waitUntil(line: line) { (window.attachedSheet != nil) == open }
 }
+// Diagnostics lives in General, the first pane, with the same switch and log file row as before.
 let logFile = FileManager.default
-precondition(!DebugLog.isEnabled && !model.debugLogging && !model.logExists)
-model.setDebugLogging(true)
-precondition(DebugLog.isEnabled && model.debugLogging && model.logExists && logFile.fileExists(atPath: DebugLog.fileURL.path))
-model.setDebugLogging(false)
-precondition(!DebugLog.isEnabled && !model.debugLogging && model.logExists)
+precondition(!DebugLog.isEnabled && !general.debugLogging && !general.logExists)
+general.setDebugLogging(true)
+precondition(DebugLog.isEnabled && general.debugLogging && general.logExists && logFile.fileExists(atPath: DebugLog.fileURL.path))
+general.setDebugLogging(false)
+precondition(!DebugLog.isEnabled && !general.debugLogging && general.logExists)
 try logFile.removeItem(at: DebugLog.fileURL)
-model.refreshDiagnostics()
-precondition(!model.logExists)
+general.refreshDiagnostics()
+precondition(!general.logExists)
+// The General pane hosts real switches: Open at Login first, Debug logging second.
+let generalSwitches = { descendants(tabs.tabViewItems[0].view!).compactMap { $0 as? NSSwitch } }
+func expectSwitches(line: UInt = #line) {
+    waitUntil(line: line) {
+        let switches = generalSwitches()
+        return switches.count == 2 && switches[0].state == (general.opensAtLogin ? .on : .off)
+            && switches[0].isEnabled == general.canToggle && switches[1].state == (general.debugLogging ? .on : .off)
+    }
+}
+content.layoutSubtreeIfNeeded()
+expectSwitches()
+generalSwitches()[1].performClick(nil)
+precondition(DebugLog.isEnabled && general.debugLogging, "The Debug logging switch should turn logging on.")
+generalSwitches()[1].performClick(nil)
+precondition(!DebugLog.isEnabled && !general.debugLogging)
+try? logFile.removeItem(at: DebugLog.fileURL)
+general.refreshDiagnostics()
+// Open at Login reflects the fake login item: off by default, read when Settings opened.
+precondition(loginItems.statusReads > 0 && loginItems.calls.isEmpty)
+precondition(!general.opensAtLogin && general.canToggle && general.installed && general.loginError.isEmpty)
+expectSwitches()
+generalSwitches()[0].performClick(nil)
+precondition(loginItems.calls == ["register"] && general.loginStatus == .enabled && general.opensAtLogin
+             && general.loginError.isEmpty, "Turning the switch on registers the app.")
+expectSwitches()
+generalSwitches()[0].performClick(nil)
+precondition(loginItems.calls == ["register", "unregister"] && general.loginStatus == .notRegistered
+             && !general.opensAtLogin && general.loginError.isEmpty, "Turning the switch off unregisters the app.")
+expectSwitches()
+// Setting the state the switch already shows does nothing.
+general.setOpenAtLogin(false)
+precondition(loginItems.calls.count == 2)
+// Unregistering an item that is already gone counts as success.
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.opensAtLogin, "The switch should follow a change made in System Settings.")
+expectSwitches()
+loginItems.unregisterError = NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound))
+loginItems.status = .notRegistered
+general.setOpenAtLogin(false)
+precondition(loginItems.calls.last == "unregister" && !general.opensAtLogin && general.loginError.isEmpty)
+loginItems.unregisterError = nil
+// Registering an item that is already registered counts as success too.
+loginItems.registerError = NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorAlreadyRegistered))
+loginItems.status = .notRegistered
+loginItems.statusAfterRegister = .enabled
+general.setOpenAtLogin(true)
+precondition(!general.opensAtLogin && general.loginError == "Open at Login did not turn on. Try again.",
+             "If the item is still not registered after an \"already registered\" answer, the switch shows the real state.")
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.opensAtLogin && general.loginError.isEmpty, "A change made elsewhere replaces an earlier error.")
+loginItems.registerError = nil
+general.setOpenAtLogin(false)
+precondition(!general.opensAtLogin)
+// Waiting for approval: the switch stays on and the footer offers System Settings.
+loginItems.statusAfterRegister = .requiresApproval
+general.setOpenAtLogin(true)
+precondition(general.opensAtLogin && general.needsApproval && general.loginError.isEmpty)
+precondition(GeneralPaneModel.approvalHint == "Allow VPN Kill Switch in System Settings → General → Login Items.")
+expectSwitches()
+general.openLoginItems()
+precondition(loginItems.openedSystemSettings == 1)
+// Approval granted in System Settings while the app was in the background.
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.opensAtLogin && !general.needsApproval)
+general.setOpenAtLogin(false)
+loginItems.statusAfterRegister = .enabled
+// Errors: the switch shows the real state and the footer says what failed.
+loginItems.registerError = NSError(domain: "SMAppServiceErrorDomain", code: 1,
+                                   userInfo: [NSLocalizedDescriptionKey: "Operation not permitted."])
+general.setOpenAtLogin(true)
+precondition(!general.opensAtLogin && general.loginError == "Could not turn on Open at Login: Operation not permitted.")
+expectSwitches()
+loginItems.registerError = nil
+general.setOpenAtLogin(true)
+precondition(general.opensAtLogin && general.loginError.isEmpty, "A successful attempt clears the error.")
+loginItems.unregisterError = NSError(domain: "SMAppServiceErrorDomain", code: 1,
+                                     userInfo: [NSLocalizedDescriptionKey: "Operation not permitted."])
+general.setOpenAtLogin(false)
+precondition(general.opensAtLogin && general.loginError == "Could not turn off Open at Login: Operation not permitted.")
+loginItems.unregisterError = nil
+general.setOpenAtLogin(false)
+precondition(!general.opensAtLogin && general.loginError.isEmpty)
+loginItems.statusAfterRegister = .notFound
+general.setOpenAtLogin(true)
+precondition(!general.opensAtLogin && general.loginError == "macOS could not find VPN Kill Switch to open at login.")
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(!general.loginError.isEmpty, "An unchanged state keeps the error of the last attempt while Settings stays open.")
+window.orderOut(nil)
+settings.present()
+precondition(!general.opensAtLogin && general.loginError.isEmpty, "Reopening Settings clears the error of an earlier attempt.")
+loginItems.status = .notRegistered
+loginItems.statusAfterRegister = .enabled
+// Opening Settings reads the state again, even without an activation notice.
+loginItems.status = .enabled
+settings.present()
+precondition(general.opensAtLogin && general.loginError.isEmpty)
+// A hidden window does not read the login item when the app becomes active; opening it does.
+window.orderOut(nil)
+let readsWhileHidden = loginItems.statusReads
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(loginItems.statusReads == readsWhileHidden)
+loginItems.status = .notRegistered
+settings.present()
+precondition(!general.opensAtLogin && loginItems.statusReads > readsWhileHidden)
+// Outside Applications registering would record a path that can disappear, so the switch is disabled.
+loginItems.bundle = URL(fileURLWithPath: "/Volumes/VPN Kill Switch/VPN Kill Switch Test.app")
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(!general.installed && !general.canToggle && !general.opensAtLogin)
+precondition(GeneralPaneModel.moveHint == "Move VPN Kill Switch to the Applications folder to open it at login.")
+expectSwitches()
+let callsOutside = loginItems.calls.count
+general.setOpenAtLogin(true)
+generalSwitches()[0].performClick(nil)
+precondition(loginItems.calls.count == callsOutside && !general.opensAtLogin, "A disabled switch registers nothing.")
+// An item registered earlier can still be turned off from there.
+loginItems.status = .enabled
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.canToggle && general.opensAtLogin)
+expectSwitches()
+general.setOpenAtLogin(false)
+precondition(loginItems.calls.last == "unregister" && !general.opensAtLogin && !general.canToggle)
+loginItems.bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch Test.app")
+NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
+precondition(general.installed && general.canToggle)
+let home = URL(fileURLWithPath: "/Users/you")
+for (path, installed) in [("/Applications/VPN Kill Switch.app", true),
+                          ("/Applications/Utilities/VPN Kill Switch.app", true),
+                          ("/Users/you/Applications/VPN Kill Switch.app", true),
+                          ("/Volumes/VPN Kill Switch/VPN Kill Switch.app", false),
+                          ("/private/var/folders/x/T/AppTranslocation/0F1E/d/VPN Kill Switch.app", false),
+                          ("/Users/you/Projects/vpn-kill-switch/build/VPN Kill Switch.app", false),
+                          ("/Applications/../tmp/VPN Kill Switch.app", false),
+                          ("/ApplicationsOld/VPN Kill Switch.app", false)] {
+    precondition(LoginItems.isInstalled(URL(fileURLWithPath: path), home: home) == installed, "Location check for \(path)")
+}
+precondition(LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound)), registering: false))
+precondition(!LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: Int(kSMErrorJobNotFound)), registering: true))
+precondition(!LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: 1), registering: false))
+HiddenMode.verify("after the General pane checks")
 selectPaneWithKeyboard(1)
 selectPaneWithKeyboard(0)
-selectPaneWithKeyboard(2)
+selectPaneWithKeyboard(1)
+// VPN Server and Exceptions moved into General, so Command-3 and Command-4 are no longer pane shortcuts.
+for (key, code) in [("3", UInt16(20)), ("4", UInt16(21))] {
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                 windowNumber: window.windowNumber, context: nil, characters: key,
+                                 charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+    precondition(!window.performKeyEquivalent(with: event) && tabs.selectedTabViewItem?.label == "GeoIP")
+}
 precondition(window.defaultButtonCell == nil)
-precondition(tabs.tabViewItems[2].view is NSHostingView<GeoIPPane>)
 let geo = settings.geoIPPane
 precondition(!geo.installed && geo.sizeText.isEmpty && geo.updatedText.isEmpty,
              "Without a database there is no size or date to show.")
@@ -369,13 +549,25 @@ for event in ["settings.geoip.select action=download", "settings.geoip.select ac
 DebugLog.isEnabled = false
 settings.onGeoIPChange = nil
 
-settings.present(tab: .server)
+// The server list is the first section of General; every "set up a server" path opens General.
+selectPane(1)
+settings.present(tab: .general)
 content.layoutSubtreeIfNeeded()
-precondition(model.rows.isEmpty)
+precondition(tabs.selectedTabViewItem?.label == "General" && model.rows.isEmpty)
+precondition(content.frame.size == NSSize(width: 620, height: 424), "Merging the panes keeps the window size.")
 if CommandLine.arguments.count >= 2 {
     window.makeKeyAndOrderFront(nil)
-    try captureWindow(window, named: "server-empty")
+    spin(0.3)
+    try captureWindow(window, named: "general-servers-0")
 }
+// The server sheet hangs off General's page: it opens over the Settings window while General is the visible pane.
+precondition(window.attachedSheet == nil)
+model.beginAdd()
+waitForSheet(true)
+precondition(model.sheetTitle == "Add Server" && tabs.selectedTabViewItem?.label == "General")
+HiddenMode.verify("while the sheet opened from General is up")
+model.cancel()
+waitForSheet(false)
 let shadowrocketRule = "pass out quick inet proto tcp from any to 203.0.113.7 port 443 flags any no state"
 let happPlusRule = "pass out quick inet proto udp from any to 198.51.100.123 port 8443 no state"
 let legacy = VPNConfiguration(rules: shadowrocketRule)!
@@ -437,6 +629,7 @@ func commitEdit() {
 
 addProfile(name: "Invalid", ip: "127.0.0.1", port: "443", save: false)
 addProfile(name: "Amsterdam", ip: "203.0.113.10", port: "443")
+if CommandLine.arguments.count >= 2 { spin(0.3); try captureWindow(window, named: "general-servers-1") }
 model.beginAdd()
 waitForSheet(true)
 model.draft!.name = "Duplicate"
@@ -452,6 +645,28 @@ waitForSheet(false)
 addProfile(name: "Frankfurt", ip: "198.51.100.20", port: "8443")
 addProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: .udp)
 precondition(model.rows.count == 3 && savedConfiguration == nil)
+// With five servers the page scrolls; opening General again brings the server list back into view.
+addProfile(name: "Oslo", ip: "192.0.2.40", port: "443")
+addProfile(name: "Warsaw", ip: "192.0.2.50", port: "443")
+content.layoutSubtreeIfNeeded()
+spin(0.3)
+let generalScroll = descendants(tabs.tabViewItems[0].view!).compactMap { $0 as? NSScrollView }.first!
+let topOrigin = generalScroll.contentView.bounds.origin
+if CommandLine.arguments.count >= 2 { try captureWindow(window, named: "general-servers-5") }
+let documentHeight = generalScroll.documentView!.frame.height
+precondition(documentHeight > generalScroll.contentView.bounds.height, "Five servers should make General scroll.")
+let bottomY = generalScroll.documentView!.isFlipped ? documentHeight - generalScroll.contentView.bounds.height : 0
+generalScroll.contentView.scroll(to: NSPoint(x: topOrigin.x, y: bottomY))
+generalScroll.reflectScrolledClipView(generalScroll.contentView)
+precondition(abs(generalScroll.contentView.bounds.origin.y - topOrigin.y) > 40, "The page should scroll down to Diagnostics.")
+if CommandLine.arguments.count >= 2 { spin(0.3); try captureWindow(window, named: "general-servers-5-bottom") }
+selectPane(1)
+settings.present(tab: .general)
+waitUntil { abs(generalScroll.contentView.bounds.origin.y - topOrigin.y) < 1 }
+if CommandLine.arguments.count >= 2 { spin(0.3); try captureWindow(window, named: "general-servers-5-reopened") }
+model.remove(model.rows[4])
+model.remove(model.rows[3])
+precondition(model.rows.map(\.name) == ["Amsterdam", "Frankfurt", "Helsinki"])
 var pending: VPNConfiguration?
 settings.onApply = { pending = $0 }
 func finishSwitch(ok: Bool, cancelled: Bool = false) {
@@ -559,17 +774,25 @@ precondition(model.rows.count == 3 && model.messageIsError
 settings.setBusy(false)
 activateProfile(0)
 finishSwitch(ok: true)
-settings.present(tab: .exceptions)
+// Exceptions is a sheet over General: Edit Exceptions… opens it from another pane, and it hosts the same editor.
+selectPane(1)
+settings.generalPane.editExceptions()
+let exceptionsSheet = settings.exceptions.sheet
+waitForSheet(true)
 settle()
 content.layoutSubtreeIfNeeded()
-precondition(tabs.tabViewItems[1].view === settings.exceptions.hostingView)
-precondition(tabs.tabViewItems[1].view is NSHostingView<ExceptionsPane>)
+precondition(tabs.selectedTabViewItem?.label == "General" && window.attachedSheet === exceptionsSheet)
+precondition(exceptionsSheet.contentView === settings.exceptions.hostingView
+             && exceptionsSheet.frame.size == ExceptionsPane.size, "The pane fills the whole sheet.")
+precondition(exceptionsSheet.frame.height < content.frame.height, "The sheet fits inside the Settings window.")
+HiddenMode.verify("while the Exceptions sheet is open")
 // SwiftUI may bridge the `.defaultAction` Apply into an AppKit default button (macOS 13–15) or keep it to itself.
-// Either way no other default button is left from the AppKit pane.
-precondition(window.defaultButtonCell.map { $0.controlView?.isDescendant(of: settings.exceptions.hostingView) == true } ?? true,
-             "The only default button on the Exceptions tab is its Apply.")
+// Either way the only default button is the sheet's Apply, and the Settings window has none.
+precondition(exceptionsSheet.defaultButtonCell.map { $0.controlView?.isDescendant(of: settings.exceptions.hostingView) == true } ?? true,
+             "The only default button of the Exceptions sheet is its Apply.")
+precondition(window.defaultButtonCell == nil, "General has no default button.")
 let ex = settings.exceptions.model
-let sp = Pane(settings.exceptions, in: window)
+let sp = Pane(settings.exceptions, in: exceptionsSheet)
 // An empty list shows its guidance and still accepts a new entry.
 let emptyExceptions = ExceptionsView(read: { "" })
 emptyExceptions.refreshIfClean()
@@ -645,12 +868,12 @@ sp.type("203.0.113.999")
 precondition(ex.rows[0] == "203.0.113.999" && ex.isEditingRow && ex.canApply)
 firstEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
-precondition(window.firstResponder === firstEditor && ex.messageIsError && ex.rows[0] == "203.0.113.999")
+precondition(exceptionsSheet.firstResponder === firstEditor && ex.messageIsError && ex.rows[0] == "203.0.113.999")
 // Escape restores the text from when the editor opened and leaves the editor for the list.
 firstEditor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
 sp.sync()
 precondition(ex.rows[0] == "192.168.0.0/16" && !ex.canApply && !ex.isEditingRow && ex.message.isEmpty)
-precondition(sp.rowFields[0].stringValue == "192.168.0.0/16" && window.firstResponder is NSTableView && !sp.rowFields[0].drawsBackground)
+precondition(sp.rowFields[0].stringValue == "192.168.0.0/16" && exceptionsSheet.firstResponder is NSTableView && !sp.rowFields[0].drawsBackground)
 precondition(editedRowView?.selectionHighlightStyle != NSTableView.SelectionHighlightStyle.none
     && sp.rowFields[0].focusRingType == .none, "A row that is no longer edited gets its selection highlight back.")
 
@@ -660,7 +883,7 @@ sp.type("10.12.*")
 secondEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
 settle()
 sp.sync()
-precondition(ex.rows[0] == "10.12.0.0/16" && sp.rowFields[0].stringValue == "10.12.0.0/16" && window.firstResponder is NSTableView)
+precondition(ex.rows[0] == "10.12.0.0/16" && sp.rowFields[0].stringValue == "10.12.0.0/16" && exceptionsSheet.firstResponder is NSTableView)
 precondition(exceptionList == "192.168.0.0/16" && ex.canApply)
 let restoredEditor = sp.edit(0)
 sp.type("192.168.*")
@@ -694,12 +917,11 @@ settle()
 sp.sync()
 precondition(ex.rows.count == 2 && ex.pendingInput.isEmpty && !ex.canAdd && sp.newField.stringValue.isEmpty)
 precondition(sp.fields.count == 3 && sp.rowFields[1].stringValue == "203.0.113.8/32")
-selectPane(2)
-precondition(window.defaultButtonCell == nil)
-settings.present(tab: .exceptions)
+// Opening Exceptions again while the sheet is up keeps the sheet and its drafts.
+settings.presentExceptions()
 settle()
 sp.sync()
-precondition(ex.rows.count == 2)
+precondition(window.attachedSheet === exceptionsSheet && ex.rows.count == 2)
 ex.select([])
 precondition(!ex.canRemove)
 ex.select(IndexSet(integer: 0))
@@ -719,6 +941,14 @@ precondition(edits == 1 && ex.canApply && ex.message == "Changes canceled.")
 ex.apply()
 settle()
 precondition(edits == 2 && !ex.canApply && ex.message == "Exceptions applied.")
+// A successful apply closes the sheet, as Save does for a server, and General keeps its outcome until it opens again.
+waitForSheet(false)
+precondition(tabs.selectedTabViewItem?.label == "General")
+settings.presentExceptions()
+waitForSheet(true)
+settle()
+sp.sync()
+precondition(ex.rows == ["203.0.113.8/32"] && ex.message.isEmpty, "Reopening reads the saved list again.")
 ex.select(IndexSet(integer: 0))
 ex.remove(ex.selection)
 sp.sync()
@@ -751,7 +981,7 @@ sp.edit(0)
 sp.type("10.20.*")
 settings.setBusy(true)
 settle()
-precondition(ex.busy && !ex.isEditingRow && window.firstResponder is NSTableView, "A busy pane closes its editor.")
+precondition(ex.busy && !ex.isEditingRow && exceptionsSheet.firstResponder is NSTableView, "A busy pane closes its editor.")
 waitUntil { !sp.rowFields[0].isEnabled && !sp.newField.isEnabled }
 precondition(!ex.canEdit && !ex.canRemove && !ex.canAdd && !ex.canApply && !ex.canReload)
 settings.setBusy(false)
@@ -808,9 +1038,79 @@ sp.edit(0)
 sp.type("10.*")
 ex.apply()
 settle()
-precondition(replacements == 1 && !ex.canApply)
+precondition(replacements == 1 && !ex.canApply && exceptionsSheet.firstResponder is NSTableView)
+waitForSheet(false)
+settings.presentExceptions()
+waitForSheet(true)
+settle()
 sp.sync()
-precondition(sp.rowFields[0].stringValue == "10.0.0.0/8" && window.firstResponder is NSTableView)
+precondition(sp.rowFields[0].stringValue == "10.0.0.0/8")
+
+// Keys in the sheet. Escape belongs to an edit first: it restores a row or clears typed text, and only then cancels
+// the sheet. Return in a row commits that row and never reaches Apply.
+var sheetApplies = 0
+settings.exceptions.onApply = { _, _ in sheetApplies += 1 }
+sp.edit(0)
+sp.type("10.9.9.9")
+sp.press(.escape)
+settle()
+sp.sync()
+precondition(window.attachedSheet === exceptionsSheet && ex.rows == ["10.0.0.0/8"] && !ex.isEditingRow,
+             "Escape in a row cancels the edit and keeps the sheet.")
+sp.edit(0)
+sp.type("10.9.9.9")
+sp.press(.ret)
+settle()
+sp.sync()
+precondition(window.attachedSheet === exceptionsSheet && sheetApplies == 0 && ex.rows == ["10.9.9.9/32"] && ex.canApply,
+             "Return in a row commits the row and does not apply.")
+sp.enter("192.0.2.1")
+sp.press(.escape)
+sp.sync()
+precondition(window.attachedSheet === exceptionsSheet && ex.pendingInput.isEmpty && sp.newField.stringValue.isEmpty,
+             "Escape in the new-exception field clears it and keeps the sheet.")
+precondition(ex.rows == ["10.9.9.9/32"], "Clearing the field keeps the row drafts.")
+sp.press(.escape)
+waitForSheet(false)
+precondition(ex.rows == ["10.0.0.0/8"] && !ex.canApply && ex.message.isEmpty && sheetApplies == 0,
+             "Escape with nothing to undo cancels the sheet and discards the drafts.")
+// Cancel waits while a change is being applied, and works again afterwards.
+settings.presentExceptions()
+waitForSheet(true)
+settle()
+sp.sync()
+settings.setBusy(true)
+precondition(!ex.canCancel)
+ex.cancel()
+precondition(window.attachedSheet === exceptionsSheet, "Cancel is refused while busy.")
+settings.setBusy(false)
+sp.enter("192.0.2.1")
+ex.cancel()
+waitForSheet(false)
+precondition(ex.pendingInput.isEmpty && ex.rows == ["10.0.0.0/8"])
+// Escape with the list focused cancels the sheet too.
+settings.presentExceptions()
+waitForSheet(true)
+settle()
+sp.sync()
+exceptionsSheet.makeFirstResponder(sp.table)
+spin(0.3)
+sp.press(.escape)
+waitForSheet(false)
+// The sheet cannot cover another sheet: with a server sheet open, Exceptions waits.
+model.beginAdd()
+waitForSheet(true)
+settings.presentExceptions()
+precondition(window.attachedSheet !== exceptionsSheet && model.draft != nil)
+model.cancel()
+waitForSheet(false)
+settings.presentExceptions()
+waitForSheet(true)
+settle()
+sp.sync()
+precondition(window.attachedSheet === exceptionsSheet)
+ex.cancel()
+waitForSheet(false)
 
 // Asynchronous validation. A gate holds the injected checker so the test can
 // change the input while a check is in flight, then release it.
@@ -1586,45 +1886,72 @@ func captureWindow(_ window: NSWindow, named name: String) throws {
 if CommandLine.arguments.count >= 2 {
     HiddenMode.activate(app)
     window.makeKeyAndOrderFront(nil)
-    for (index, name) in ["server", "exceptions"].enumerated() {
-        selectPane(index)
-        if name == "exceptions" {
-            settle()
-            exceptionList = ""
-            settings.exceptions.refreshIfClean()
-            settle()
-            sp.sync()
+    selectPane(0)
+        // Each footer state of Open at Login, then the default state for the plain capture.
+        let states: [(String, LoginItemStatus, Error?, String)] = [
+            ("general-approval", .requiresApproval, nil, "/Applications/VPN Kill Switch.app"),
+            ("general-error", .enabled, NSError(domain: "SMAppServiceErrorDomain", code: 1,
+                                                 userInfo: [NSLocalizedDescriptionKey: "Operation not permitted."]),
+             "/Applications/VPN Kill Switch.app"),
+            ("general-outside", .notRegistered, nil, "/Volumes/VPN Kill Switch/VPN Kill Switch.app")
+        ]
+        for (shot, status, error, bundle) in states {
+            window.orderOut(nil)
+            settings.present(tab: .general)
+            loginItems.status = .notRegistered
+            loginItems.bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch.app")
+            settings.refreshLoginItem()
+            loginItems.statusAfterRegister = status
+            loginItems.registerError = error
+            if bundle.hasPrefix("/Applications") { general.setOpenAtLogin(true) }
+            loginItems.bundle = URL(fileURLWithPath: bundle)
+            settings.refreshLoginItem()
             spin(0.3)
-            precondition(ex.rows.isEmpty && ex.showsEmptyHint && sp.fields.count == 1, "The empty screenshot must show the empty list.")
-            try captureWindow(window, named: "exceptions-empty")
-            exceptionList = "192.168.0.0/16\n10.0.0.0/8\n203.0.113.8/32"
-            settings.exceptions.refreshIfClean()
-            settle()
-            sp.sync()
-            spin(0.3)
-            window.makeKeyAndOrderFront(nil)
-            ex.select(IndexSet(integer: 1))
-            spin(0.3)
-            try captureWindow(window, named: "exceptions-selected")
-            ex.select([])
-            spin(0.3)
-            sp.edit(0)
-            sp.type("203.0.113.999")
-            sp.editor!.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            settle()
-            spin(0.3)
-            precondition(ex.messageIsError && sp.editingField === sp.rowFields[0])
-            try captureWindow(window, named: "exceptions-editing")
-            sp.editor!.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-            settle()
-            sp.sync()
-            window.makeFirstResponder(nil)
-            ex.select([])
-            spin(0.3)
+            try captureWindow(window, named: shot)
         }
-        try captureWindow(window, named: name)
-    }
-    selectPane(2)
+        loginItems.registerError = nil
+        loginItems.statusAfterRegister = .enabled
+        loginItems.status = .notRegistered
+        loginItems.bundle = URL(fileURLWithPath: "/Applications/VPN Kill Switch.app")
+        window.orderOut(nil)
+        settings.present(tab: .general)
+        precondition(!general.opensAtLogin && general.loginError.isEmpty && general.installed)
+        spin(0.3)
+    try captureWindow(window, named: "general")
+    // The Exceptions sheet: captured on its own window, and over General.
+    exceptionList = ""
+    settings.presentExceptions()
+    waitForSheet(true)
+    settle()
+    sp.sync()
+    spin(0.3)
+    precondition(ex.rows.isEmpty && ex.showsEmptyHint && sp.fields.count == 1, "The empty screenshot must show the empty list.")
+    try captureWindow(exceptionsSheet, named: "exceptions-empty")
+    exceptionList = "192.168.0.0/16\n10.0.0.0/8\n203.0.113.8/32"
+    settings.exceptions.refreshIfClean()
+    settle()
+    sp.sync()
+    spin(0.3)
+    try captureWindow(exceptionsSheet, named: "exceptions")
+    try captureWindow(window, named: "general-exceptions-sheet")
+    ex.select(IndexSet(integer: 1))
+    spin(0.3)
+    try captureWindow(exceptionsSheet, named: "exceptions-selected")
+    ex.select([])
+    spin(0.3)
+    sp.edit(0)
+    sp.type("203.0.113.999")
+    sp.editor!.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    settle()
+    spin(0.3)
+    precondition(ex.messageIsError && sp.editingField === sp.rowFields[0])
+    try captureWindow(exceptionsSheet, named: "exceptions-editing")
+    sp.editor!.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    settle()
+    sp.sync()
+    ex.cancel()
+    waitForSheet(false)
+    selectPane(1)
 }
 let selectedPaneBeforeAbout = toolbar.selectedItemIdentifier
 let knownWindows = app.windows
@@ -1648,4 +1975,4 @@ if CommandLine.arguments.count >= 2 {
 about.close()
 window.close()
 HiddenMode.verify("after closing the windows")
-print("Passed profile editing, migration, persistence, switching, failure recovery, diagnostics, Exceptions and GeoIP settings." + HiddenMode.summary())
+print("Passed Open at Login, diagnostics, profile editing, migration, persistence, switching, failure recovery, Exceptions and GeoIP settings." + HiddenMode.summary())

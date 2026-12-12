@@ -14,7 +14,7 @@ private final class SettingsPaneWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           let key = event.charactersIgnoringModifiers, let number = Int(key), (1...3).contains(number),
+           let key = event.charactersIgnoringModifiers, let number = Int(key), (1...SettingsWindow.Tab.allCases.count).contains(number),
            let selectPane {
             selectPane(number - 1)
             return true
@@ -25,20 +25,18 @@ private final class SettingsPaneWindow: NSWindow {
 
 final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDelegate, NSToolbarDelegate {
     enum Tab: String, CaseIterable {
-        case server, exceptions, geoIP
+        case general, geoIP
 
         var title: String {
             switch self {
-            case .server: return "VPN Server"
-            case .exceptions: return "Exceptions"
+            case .general: return "General"
             case .geoIP: return "GeoIP"
             }
         }
 
         var symbol: String {
             switch self {
-            case .server: return "server.rack"
-            case .exceptions: return "list.bullet.rectangle"
+            case .general: return "gearshape"
             case .geoIP: return "globe"
             }
         }
@@ -52,6 +50,10 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
     let geoIPPane = GeoIPPaneModel()
     private var databaseWasDownloading = false
     private let tabs = NSTabView()
+    private var generalHost: NSView?
+    let generalPane = GeneralPaneModel()
+    private let loginItems: LoginItems
+    private var loginError = ""
     private let profiles: ServerProfiles
     let profilesPane = ProfilesPaneModel()
     private var pendingProfile: ServerProfile?
@@ -67,7 +69,9 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
          installedClients: @escaping () -> [VPNClient] = { VPNClient.allCases.filter(\.isInstalled) },
          readExceptions: (() throws -> String)? = nil,
          geoIP: GeoIPStore = GeoIPStore(),
-         preferences: UserDefaults = .standard) {
+         preferences: UserDefaults = .standard,
+         loginItems: LoginItems = .mainApp) {
+        self.loginItems = loginItems
         self.exceptions = ExceptionsView(read: readExceptions)
         self.geoIP = geoIP
         self.readConfiguration = readConfiguration
@@ -90,9 +94,9 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         window.selectPane = { [weak self] index in self?.select(Tab.allCases[index]) }
 
         tabs.tabViewType = .noTabsNoBorder
-        addTab(.server, serverView())
-        addTab(.exceptions, exceptions.hostingView)
+        addTab(.general, generalView())
         addTab(.geoIP, geoIPView())
+        exceptions.model.onClose = { [weak self] in self?.closeExceptions() }
         geoIP.onChange = { [weak self] in
             guard let self else { return }
             if self.databaseWasDownloading && !self.geoIP.downloading {
@@ -103,7 +107,7 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
             self.onGeoIPChange?()
         }
         geoIPPane.show(geoIP)
-        toolbar.selectedItemIdentifier = Tab.server.toolbarIdentifier
+        toolbar.selectedItemIdentifier = Tab.general.toolbarIdentifier
         tabs.delegate = self
         tabs.translatesAutoresizingMaskIntoConstraints = false
         let content = window.contentView!
@@ -115,6 +119,9 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
             tabs.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
         loadSavedConfiguration()
+        refreshLoginItem()
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
@@ -124,15 +131,40 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         if !window.isVisible && !isSaving {
             loadSavedConfiguration()
         }
+        // An error belongs to the attempt the user saw; reopening Settings starts from the real state alone.
+        if !window.isVisible { loginError = "" }
         if let tab { select(tab) }
+        if tab == .general { scrollGeneralToTop() }
         let selected = (tabs.selectedTabViewItem?.identifier as? String).flatMap(Tab.init(rawValue:))
-        if selected == .exceptions { exceptions.refreshIfClean() }
         DebugLog.write("settings.open tab=\(selected?.rawValue ?? "unknown")")
-        profilesPane.refreshDiagnostics()
+        generalPane.refreshDiagnostics()
+        refreshLoginItem()
         if window.isMiniaturized { window.deminiaturize(nil) }
         Presentation.activateApp()
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Opens General with the Exceptions sheet over it. Every path that leads to exceptions comes here.
+    func presentExceptions() {
+        present(tab: .general)
+        guard let window else { return }
+        let sheet = exceptions.sheet
+        if window.attachedSheet === sheet { return }
+        // Another sheet (a server being edited) stays; its own buttons close it first.
+        guard window.attachedSheet == nil else {
+            DebugLog.write("settings.exceptions.skipped reason=other-sheet")
+            return
+        }
+        exceptions.refreshIfClean()
+        DebugLog.write("settings.exceptions.open")
+        window.beginSheet(sheet)
+    }
+
+    private func closeExceptions() {
+        guard let window, window.attachedSheet === exceptions.sheet else { return }
+        DebugLog.write("settings.exceptions.close")
+        window.endSheet(exceptions.sheet)
     }
 
     private func select(_ tab: Tab) {
@@ -171,7 +203,6 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         window?.toolbar?.selectedItemIdentifier = tab.toolbarIdentifier
         if tab == .geoIP { geoIPPane.focusURLField() }
         guard window?.isVisible == true else { return }
-        if tab == .exceptions { exceptions.refreshIfClean() }
         DebugLog.write("settings.tab selected=\(tab.rawValue)")
     }
 
@@ -242,13 +273,84 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         tabs.addTabViewItem(tab)
     }
 
-    private func serverView() -> NSView {
+    private func generalView() -> NSView {
+        generalPane.onSetOpenAtLogin = { [weak self] in self?.setOpenAtLogin($0) }
+        generalPane.onOpenLoginItems = { [weak self] in
+            DebugLog.write("settings.login-item.open-system-settings")
+            self?.loginItems.openSystemSettings()
+        }
         profilesPane.onActivate = { [weak self] in self?.activate($0) }
         profilesPane.onRemove = { [weak self] in self?.remove($0) }
         profilesPane.onCommit = { [weak self] in self?.commit($0) }
-        let view = NSHostingView(rootView: ProfilesPane(model: profilesPane))
+        generalPane.onEditExceptions = { [weak self] in self?.presentExceptions() }
+        let view = NSHostingView(rootView: GeneralPane(model: generalPane, servers: profilesPane,
+                                                       exceptions: exceptions.model))
         view.sizingOptions = []
+        generalHost = view
         return view
+    }
+
+    /// The server list heads General, and every "set up a server" path in the app opens General, so the page
+    /// starts from its top even when the user left it scrolled down to Diagnostics.
+    private func scrollGeneralToTop() {
+        func scrollView(in view: NSView) -> NSScrollView? {
+            view as? NSScrollView ?? view.subviews.lazy.compactMap(scrollView(in:)).first
+        }
+        guard let scroll = generalHost.flatMap(scrollView(in:)), let document = scroll.documentView else { return }
+        let visible = scroll.contentView.bounds.height
+        document.scroll(NSPoint(x: 0, y: document.isFlipped ? 0 : max(0, document.bounds.height - visible)))
+    }
+
+    /// The login item can change in System Settings while the app runs, so read it again when the user comes back.
+    @objc private func appDidBecomeActive(_ notification: Notification) {
+        guard window?.isVisible == true else { return }
+        refreshLoginItem()
+    }
+
+    /// Shows the real login-item state. A change made elsewhere replaces an error about an earlier attempt.
+    func refreshLoginItem() {
+        let status = loginItems.status()
+        if status != generalPane.loginStatus { loginError = "" }
+        showLoginItem(status)
+    }
+
+    private func showLoginItem(_ status: LoginItemStatus) {
+        generalPane.show(loginStatus: status, installed: LoginItems.isInstalled(loginItems.bundleURL()), error: loginError)
+    }
+
+    private func setOpenAtLogin(_ on: Bool) {
+        let action = on ? "register" : "unregister"
+        DebugLog.write("settings.login-item.select action=\(action)")
+        loginError = ""
+        do {
+            if on {
+                guard LoginItems.isInstalled(loginItems.bundleURL()) else {
+                    DebugLog.write("settings.login-item.skipped reason=not-in-applications")
+                    refreshLoginItem()
+                    return
+                }
+                try loginItems.register()
+            } else {
+                try loginItems.unregister()
+            }
+        } catch let error where LoginItems.isAlreadyDone(error, registering: on) {
+            DebugLog.write("settings.login-item.result action=\(action) outcome=already-done")
+        } catch {
+            let nsError = error as NSError
+            DebugLog.write("settings.login-item.result action=\(action) outcome=failed domain=\(nsError.domain) code=\(nsError.code)")
+            loginError = (on ? "Could not turn on Open at Login: " : "Could not turn off Open at Login: ")
+                + nsError.localizedDescription
+        }
+        let status = loginItems.status()
+        if loginError.isEmpty {
+            DebugLog.write("settings.login-item.result action=\(action) status=\(status.rawValue)")
+            if on && status == .notFound {
+                loginError = "macOS could not find VPN Kill Switch to open at login."
+            } else if on != (status != .notRegistered && status != .notFound) {
+                loginError = on ? "Open at Login did not turn on. Try again." : "Open at Login is still on. Try again."
+            }
+        }
+        showLoginItem(status)
     }
 
     private func remove(_ original: ServerProfile) {

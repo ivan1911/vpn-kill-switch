@@ -36,8 +36,6 @@ final class ProfilesPaneModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var message = ""
     @Published private(set) var messageIsError = false
-    @Published private(set) var debugLogging = false
-    @Published private(set) var logExists = false
     @Published var draft: ProfileDraft?
     @Published var removal: ServerProfile?
     @Published var confirmsEditedRemoval = false
@@ -123,78 +121,49 @@ final class ProfilesPaneModel: ObservableObject {
         return draft?.original == nil
             ? "Use the same IPv4 address in your VPN client. Keep its original TLS SNI or Host value." : nil
     }
-
-    func refreshDiagnostics() {
-        debugLogging = DebugLog.isEnabled
-        logExists = FileManager.default.fileExists(atPath: DebugLog.fileURL.path)
-    }
-
-    func setDebugLogging(_ enabled: Bool) {
-        DebugLog.isEnabled = enabled
-        refreshDiagnostics()
-    }
-
-    func revealLog() {
-        refreshDiagnostics()
-        guard logExists else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([DebugLog.fileURL])
-    }
 }
 
-struct ProfilesPane: View {
+/// The saved servers. General shows them as its first section.
+struct ServerSection: View {
     @ObservedObject var model: ProfilesPaneModel
 
     var body: some View {
-        Form {
-            Section {
-                if model.rows.isEmpty {
-                    Text("Add a server to get started.").foregroundStyle(.secondary)
-                }
-                ForEach(model.rows, id: \.id) { ProfileRow(model: model, profile: $0) }
-            } header: {
-                Text("Server")
-            } footer: {
-                HStack(alignment: .firstTextBaseline) {
-                    if model.message.isEmpty {
-                        Text("Internet traffic is allowed only through the checked server.")
-                    } else {
-                        Text(model.message).foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
-                    }
-                    Spacer()
-                    Button("Add Server…") { model.beginAdd() }.disabled(model.busy)
-                }
+        Section {
+            if model.rows.isEmpty {
+                Text("Add a server to get started.").foregroundStyle(.secondary)
             }
-            Section("Diagnostics") {
-                Toggle(isOn: Binding(get: { model.debugLogging }, set: model.setDebugLogging)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Debug logging")
-                        Text("Records events to a local file.").font(.caption).foregroundStyle(.secondary)
-                    }
+            ForEach(model.rows, id: \.id) { ProfileRow(model: model, profile: $0) }
+        } header: {
+            Text("VPN Server")
+        } footer: {
+            HStack(alignment: .firstTextBaseline) {
+                if model.message.isEmpty {
+                    Text("Internet traffic is allowed only through the checked server.")
+                } else {
+                    Text(model.message).foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
                 }
-                .toggleStyle(.switch)
-                HStack {
-                    Text("Log file")
-                    Text(DebugLog.fileURL.path)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    Button("Show in Finder") { model.revealLog() }.disabled(!model.logExists)
-                }
+                Spacer()
+                Button("Add Server…") { model.beginAdd() }.disabled(model.busy)
             }
         }
-        .formStyle(.grouped)
-        .onAppear { model.refreshDiagnostics() }
-        .sheet(isPresented: Binding(get: { model.draft != nil }, set: { if !$0 { model.cancel() } })) {
-            ProfileSheet(model: model)
-        }
-        .confirmationDialog("Remove “\(model.removal?.name ?? "")”?",
-                            isPresented: Binding(get: { model.removal != nil }, set: { if !$0 { model.removal = nil } }),
-                            titleVisibility: .visible, presenting: model.removal) { profile in
-            Button("Remove", role: .destructive) { model.remove(profile) }
-            Button("Cancel", role: .cancel) {}
-        }
+    }
+}
+
+/// The server sheet and the removal confirmation, attached to the page that shows `ServerSection`.
+struct ServerPresentations: ViewModifier {
+    @ObservedObject var model: ProfilesPaneModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: Binding(get: { model.draft != nil }, set: { if !$0 { model.cancel() } })) {
+                ProfileSheet(model: model)
+            }
+            .confirmationDialog("Remove “\(model.removal?.name ?? "")”?",
+                                isPresented: Binding(get: { model.removal != nil }, set: { if !$0 { model.removal = nil } }),
+                                titleVisibility: .visible, presenting: model.removal) { profile in
+                Button("Remove", role: .destructive) { model.remove(profile) }
+                Button("Cancel", role: .cancel) {}
+            }
     }
 }
 
@@ -270,6 +239,8 @@ private struct ProfileSheet: View {
                 }
             }
             .formStyle(.grouped)
+            // The sheet's material shows behind the title and the buttons; the form must not paint a second background.
+            .scrollContentBackground(.hidden)
             .scrollDisabled(true)
             .multilineTextAlignment(.trailing)
             HStack {

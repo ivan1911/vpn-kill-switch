@@ -24,6 +24,8 @@ final class ExceptionsModel: ObservableObject {
     var resignRowEditor: (() -> Void)?
     /// Runs after each batch of state changes.
     var onChange: (() -> Void)?
+    /// Closes the editor sheet: after Cancel, and after a successful Apply.
+    var onClose: (() -> Void)?
 
     // MARK: Published state
 
@@ -34,7 +36,10 @@ final class ExceptionsModel: ObservableObject {
     /// The last list read or applied. `nil` until the first read succeeds.
     private(set) var saved: [String]?
     /// The text of the new-exception field, as typed.
-    private(set) var pendingInput = ""
+    private(set) var pendingInput = "" { didSet { inputRevision &+= 1 } }
+    /// Changes with every write to `pendingInput`, even when the text ends where it started. Typing and clearing
+    /// before the list renders again would otherwise look unchanged, and the field would keep the typed text.
+    private(set) var inputRevision = 0
     /// The selected rows.
     private(set) var selection = IndexSet()
     private(set) var message = ""
@@ -65,6 +70,8 @@ final class ExceptionsModel: ObservableObject {
     var reloadTitle: String { needsProtectedRead ? Self.readWithAdministratorTitle : Self.reloadTitle }
     var canReload: Bool { !operationBlocked && working == 0 }
     var showsEmptyHint: Bool { saved != nil && rows.isEmpty }
+    /// Cancel waits while a change is being applied or confirmed, so its outcome is not lost.
+    var canCancel: Bool { !operationBlocked }
 
     private var operationBlocked: Bool { busy || confirmingAllIPv4 }
 
@@ -225,6 +232,39 @@ final class ExceptionsModel: ObservableObject {
         }
     }
 
+    /// Cancel or Escape in the sheet: unapplied drafts are discarded, then the sheet closes.
+    func cancel() {
+        guard canCancel else { return }
+        // Any open editor, the new-exception field's too, closes first: an editor left open would keep its text
+        // on screen after the model empties it.
+        resignRowEditor?()
+        update {
+            applyWhenIdle = false
+            if let saved {
+                // Same identities for unchanged rows, an empty input and no message, as after a fresh read.
+                showList(saved.joined(separator: "\n"))
+            } else {
+                generation += 1
+                endRowEditing()
+                pendingInput = ""
+                selection = []
+                post("")
+            }
+        }
+        onClose?()
+    }
+
+    /// Escape in the new-exception field: typed text is cleared first, so a second Escape closes the sheet.
+    /// Answers whether there was text to clear.
+    func clearInput() -> Bool {
+        guard !pendingInput.isEmpty else { return false }
+        update {
+            generation += 1
+            pendingInput = ""
+        }
+        return true
+    }
+
     /// Applies the list. It waits for checks in flight, then checks every changed row, asks to confirm
     /// 0.0.0.0/0, and hands the previous and next list to `onApply`.
     func apply() {
@@ -239,6 +279,7 @@ final class ExceptionsModel: ObservableObject {
 
     /// The outcome of the apply callback.
     func finish(_ result: Admin.Result) {
+        defer { if result.ok { onClose?() } }
         update {
             let conflict = Admin.Failure(.exceptions, result: result)?.requiresReload == true
             if result.ok {
