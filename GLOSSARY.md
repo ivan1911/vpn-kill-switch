@@ -20,8 +20,12 @@ The IPv4 address, port and transport configured in a VPN client for connecting t
 _Code:_ `Peer` remains the internal type name.  
 _Avoid:_ endpoint, peer and allowed server in UI, README and checker output.
 
+**Saved server**  
+A **VPN server** kept in the Settings list, with an optional name. It does not belong to a particular VPN client: the same saved server can be used with Shadowrocket or Happ Plus. In the UI the list is labelled **Server**.  
+_Avoid:_ profile, preset.
+
 **VPN server rule**  
-The base PF rule that lets traffic to the applied VPN server pass outside the tunnel.  
+The base PF rule that lets traffic to one applied **saved server** pass outside the tunnel. With protection on, every applied saved server has its own rule.  
 _Avoid:_ direct exception.
 
 **External IPv4**  
