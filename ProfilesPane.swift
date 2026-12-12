@@ -123,40 +123,47 @@ final class ProfilesPaneModel: ObservableObject {
     }
 }
 
-struct ProfilesPane: View {
+/// The saved servers. General shows them as its first section.
+struct ServerSection: View {
     @ObservedObject var model: ProfilesPaneModel
 
     var body: some View {
-        Form {
-            Section {
-                if model.rows.isEmpty {
-                    Text("Add a server to get started.").foregroundStyle(.secondary)
+        Section {
+            if model.rows.isEmpty {
+                Text("Add a server to get started.").foregroundStyle(.secondary)
+            }
+            ForEach(model.rows, id: \.id) { ProfileRow(model: model, profile: $0) }
+        } header: {
+            Text("VPN Server")
+        } footer: {
+            HStack(alignment: .firstTextBaseline) {
+                if model.message.isEmpty {
+                    Text("Internet traffic is allowed only through the checked server.")
+                } else {
+                    Text(model.message).foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
                 }
-                ForEach(model.rows, id: \.id) { ProfileRow(model: model, profile: $0) }
-            } header: {
-                Text("Server")
-            } footer: {
-                HStack(alignment: .firstTextBaseline) {
-                    if model.message.isEmpty {
-                        Text("Internet traffic is allowed only through the checked server.")
-                    } else {
-                        Text(model.message).foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
-                    }
-                    Spacer()
-                    Button("Add Server…") { model.beginAdd() }.disabled(model.busy)
-                }
+                Spacer()
+                Button("Add Server…") { model.beginAdd() }.disabled(model.busy)
             }
         }
-        .formStyle(.grouped)
-        .sheet(isPresented: Binding(get: { model.draft != nil }, set: { if !$0 { model.cancel() } })) {
-            ProfileSheet(model: model)
-        }
-        .confirmationDialog("Remove “\(model.removal?.name ?? "")”?",
-                            isPresented: Binding(get: { model.removal != nil }, set: { if !$0 { model.removal = nil } }),
-                            titleVisibility: .visible, presenting: model.removal) { profile in
-            Button("Remove", role: .destructive) { model.remove(profile) }
-            Button("Cancel", role: .cancel) {}
-        }
+    }
+}
+
+/// The server sheet and the removal confirmation, attached to the page that shows `ServerSection`.
+struct ServerPresentations: ViewModifier {
+    @ObservedObject var model: ProfilesPaneModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: Binding(get: { model.draft != nil }, set: { if !$0 { model.cancel() } })) {
+                ProfileSheet(model: model)
+            }
+            .confirmationDialog("Remove “\(model.removal?.name ?? "")”?",
+                                isPresented: Binding(get: { model.removal != nil }, set: { if !$0 { model.removal = nil } }),
+                                titleVisibility: .visible, presenting: model.removal) { profile in
+                Button("Remove", role: .destructive) { model.remove(profile) }
+                Button("Cancel", role: .cancel) {}
+            }
     }
 }
 

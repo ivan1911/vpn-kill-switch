@@ -100,9 +100,9 @@ let window = settings.window!
 let content = window.contentView!
 content.layoutSubtreeIfNeeded()
 let tabs = descendants(content).compactMap { $0 as? NSTabView }.first!
-let expectedPanes = ["General", "VPN Server", "Exceptions", "GeoIP"]
+let expectedPanes = ["General", "GeoIP", "Exceptions"]
 precondition(window.toolbar?.items.map(\.label) == expectedPanes,
-             "Settings should offer four named toolbar panes.")
+             "Settings should offer three named toolbar panes.")
 let toolbar = window.toolbar!
 precondition(toolbar.items.allSatisfy { $0.image != nil })
 precondition(toolbar.selectedItemIdentifier == toolbar.items[0].itemIdentifier)
@@ -117,7 +117,7 @@ func selectPaneWithKeyboard(_ index: Int) {
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                  characters: key, charactersIgnoringModifiers: key,
-                                 isARepeat: false, keyCode: [18, 19, 20, 21][index])!
+                                 isARepeat: false, keyCode: [18, 19, 20][index])!
     precondition(window.performKeyEquivalent(with: event))
     precondition(toolbar.selectedItemIdentifier == toolbar.items[index].itemIdentifier)
     precondition(tabs.selectedTabViewItem?.label == expectedPanes[index])
@@ -125,7 +125,7 @@ func selectPaneWithKeyboard(_ index: Int) {
 let model = settings.profilesPane
 let general = settings.generalPane
 precondition(tabs.tabViewItems[0].view is NSHostingView<GeneralPane>)
-precondition(tabs.tabViewItems[1].view is NSHostingView<ProfilesPane>)
+precondition(tabs.tabViewItems.count == 3 && tabs.tabViewItems[1].view is NSHostingView<GeoIPPane>)
 func waitUntil(line: UInt = #line, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(3)
     while !condition() && Date() < deadline {
@@ -307,11 +307,14 @@ precondition(!LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain"
 precondition(!LoginItems.isAlreadyDone(NSError(domain: "SMAppServiceErrorDomain", code: 1), registering: false))
 HiddenMode.verify("after the General pane checks")
 selectPaneWithKeyboard(2)
-selectPaneWithKeyboard(1)
 selectPaneWithKeyboard(0)
-selectPaneWithKeyboard(3)
+selectPaneWithKeyboard(1)
+// The old fourth pane is gone, so Command-4 is no longer a pane shortcut.
+let commandFour = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                   windowNumber: window.windowNumber, context: nil, characters: "4",
+                                   charactersIgnoringModifiers: "4", isARepeat: false, keyCode: 21)!
+precondition(!window.performKeyEquivalent(with: commandFour) && tabs.selectedTabViewItem?.label == "GeoIP")
 precondition(window.defaultButtonCell == nil)
-precondition(tabs.tabViewItems[3].view is NSHostingView<GeoIPPane>)
 let geo = settings.geoIPPane
 precondition(!geo.installed && geo.sizeText.isEmpty && geo.updatedText.isEmpty,
              "Without a database there is no size or date to show.")
@@ -544,13 +547,25 @@ for event in ["settings.geoip.select action=download", "settings.geoip.select ac
 DebugLog.isEnabled = false
 settings.onGeoIPChange = nil
 
-settings.present(tab: .server)
+// The server list is the first section of General; every "set up a server" path opens General.
+selectPane(2)
+settings.present(tab: .general)
 content.layoutSubtreeIfNeeded()
-precondition(model.rows.isEmpty)
+precondition(tabs.selectedTabViewItem?.label == "General" && model.rows.isEmpty)
+precondition(content.frame.size == NSSize(width: 620, height: 424), "Merging the panes keeps the window size.")
 if CommandLine.arguments.count >= 2 {
     window.makeKeyAndOrderFront(nil)
-    try captureWindow(window, named: "server-empty")
+    spin(0.3)
+    try captureWindow(window, named: "general-servers-0")
 }
+// The server sheet hangs off General's page: it opens over the Settings window while General is the visible pane.
+precondition(window.attachedSheet == nil)
+model.beginAdd()
+waitForSheet(true)
+precondition(model.sheetTitle == "Add Server" && tabs.selectedTabViewItem?.label == "General")
+HiddenMode.verify("while the sheet opened from General is up")
+model.cancel()
+waitForSheet(false)
 let shadowrocketRule = "pass out quick inet proto tcp from any to 203.0.113.7 port 443 flags any no state"
 let happPlusRule = "pass out quick inet proto udp from any to 198.51.100.123 port 8443 no state"
 let legacy = VPNConfiguration(rules: shadowrocketRule)!
@@ -612,6 +627,7 @@ func commitEdit() {
 
 addProfile(name: "Invalid", ip: "127.0.0.1", port: "443", save: false)
 addProfile(name: "Amsterdam", ip: "203.0.113.10", port: "443")
+if CommandLine.arguments.count >= 2 { spin(0.3); try captureWindow(window, named: "general-servers-1") }
 model.beginAdd()
 waitForSheet(true)
 model.draft!.name = "Duplicate"
@@ -627,6 +643,28 @@ waitForSheet(false)
 addProfile(name: "Frankfurt", ip: "198.51.100.20", port: "8443")
 addProfile(name: "Helsinki", ip: "192.0.2.30", port: "51820", transport: .udp)
 precondition(model.rows.count == 3 && savedConfiguration == nil)
+// With five servers the page scrolls; opening General again brings the server list back into view.
+addProfile(name: "Oslo", ip: "192.0.2.40", port: "443")
+addProfile(name: "Warsaw", ip: "192.0.2.50", port: "443")
+content.layoutSubtreeIfNeeded()
+spin(0.3)
+let generalScroll = descendants(tabs.tabViewItems[0].view!).compactMap { $0 as? NSScrollView }.first!
+let topOrigin = generalScroll.contentView.bounds.origin
+if CommandLine.arguments.count >= 2 { try captureWindow(window, named: "general-servers-5") }
+let documentHeight = generalScroll.documentView!.frame.height
+precondition(documentHeight > generalScroll.contentView.bounds.height, "Five servers should make General scroll.")
+let bottomY = generalScroll.documentView!.isFlipped ? documentHeight - generalScroll.contentView.bounds.height : 0
+generalScroll.contentView.scroll(to: NSPoint(x: topOrigin.x, y: bottomY))
+generalScroll.reflectScrolledClipView(generalScroll.contentView)
+precondition(abs(generalScroll.contentView.bounds.origin.y - topOrigin.y) > 40, "The page should scroll down to Diagnostics.")
+if CommandLine.arguments.count >= 2 { spin(0.3); try captureWindow(window, named: "general-servers-5-bottom") }
+selectPane(1)
+settings.present(tab: .general)
+waitUntil { abs(generalScroll.contentView.bounds.origin.y - topOrigin.y) < 1 }
+if CommandLine.arguments.count >= 2 { spin(0.3); try captureWindow(window, named: "general-servers-5-reopened") }
+model.remove(model.rows[4])
+model.remove(model.rows[3])
+precondition(model.rows.map(\.name) == ["Amsterdam", "Frankfurt", "Helsinki"])
 var pending: VPNConfiguration?
 settings.onApply = { pending = $0 }
 func finishSwitch(ok: Bool, cancelled: Bool = false) {
@@ -869,7 +907,7 @@ settle()
 sp.sync()
 precondition(ex.rows.count == 2 && ex.pendingInput.isEmpty && !ex.canAdd && sp.newField.stringValue.isEmpty)
 precondition(sp.fields.count == 3 && sp.rowFields[1].stringValue == "203.0.113.8/32")
-selectPane(3)
+selectPane(1)
 precondition(window.defaultButtonCell == nil)
 settings.present(tab: .exceptions)
 settle()
@@ -1761,7 +1799,7 @@ func captureWindow(_ window: NSWindow, named name: String) throws {
 if CommandLine.arguments.count >= 2 {
     HiddenMode.activate(app)
     window.makeKeyAndOrderFront(nil)
-    for (index, name) in ["general", "server", "exceptions"].enumerated() {
+    for (index, name) in [(0, "general"), (2, "exceptions")] {
         selectPane(index)
         if name == "general" {
             // Each footer state of Open at Login, then the default state for the plain capture.
@@ -1831,7 +1869,7 @@ if CommandLine.arguments.count >= 2 {
         }
         try captureWindow(window, named: name)
     }
-    selectPane(3)
+    selectPane(1)
 }
 let selectedPaneBeforeAbout = toolbar.selectedItemIdentifier
 let knownWindows = app.windows

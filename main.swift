@@ -105,7 +105,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         if selectedClient == nil {
-            settings.present(tab: .server)
+            settings.present(tab: .general)
         } else {
             startMonitoring(source: "launch")
         }
@@ -595,7 +595,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showFailure(_ kind: Admin.Failure.Kind, result: Admin.Result,
-                             settingsTab: SettingsWindow.Tab = .server, retry: (() -> Void)? = nil) {
+                             settingsTab: SettingsWindow.Tab = .general, retry: (() -> Void)? = nil) {
         guard let failure = Admin.Failure(kind, result: result) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -678,7 +678,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         DebugLog.write("menu.select settings")
-        settings.present(tab: .server)
+        settings.present(tab: .general)
     }
 
     @objc private func openAbout() {
@@ -764,7 +764,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let client = selectedClient
         if install && client == nil {
             DebugLog.write("firewall.skipped action=install reason=client-unconfigured")
-            settings.present(tab: .server)
+            settings.present(tab: .general)
             return
         }
         if install && clientInstalled != true {
@@ -788,7 +788,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let decision = confirmation.runDecision()
         if decision == .openSettings {
             DebugLog.write("firewall.confirmation.open-settings action=\(operation)")
-            settings.present(tab: .server)
+            settings.present(tab: .general)
             return
         }
         guard decision == .accept else {

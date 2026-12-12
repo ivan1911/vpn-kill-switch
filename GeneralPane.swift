@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// State of the General pane. `SettingsWindow` reads the login item and fills in the Open at Login part;
-/// the Diagnostics part reads the debug journal directly.
+/// State of the General pane beyond its server list, which `ProfilesPaneModel` owns. `SettingsWindow` reads the
+/// login item and fills in the Open at Login part; the Diagnostics part reads the debug journal directly.
 final class GeneralPaneModel: ObservableObject {
     static let approvalHint = "Allow VPN Kill Switch in System Settings → General → Login Items."
     static let moveHint = "Move VPN Kill Switch to the Applications folder to open it at login."
@@ -21,6 +21,8 @@ final class GeneralPaneModel: ObservableObject {
     /// Outside Applications the switch can still turn an existing registration off.
     var canToggle: Bool { installed || opensAtLogin }
     var needsApproval: Bool { loginStatus == .requiresApproval }
+    /// Without an error or a hint, Startup has no footer, so its spacing matches the other sections.
+    var showsLoginFooter: Bool { !loginError.isEmpty || needsApproval || !installed }
 
     func show(loginStatus: LoginItemStatus, installed: Bool, error: String) {
         self.loginStatus = loginStatus
@@ -54,9 +56,11 @@ final class GeneralPaneModel: ObservableObject {
 
 struct GeneralPane: View {
     @ObservedObject var model: GeneralPaneModel
+    let servers: ProfilesPaneModel
 
     var body: some View {
         Form {
+            ServerSection(model: servers)
             Section {
                 Toggle(isOn: Binding(get: { model.opensAtLogin }, set: model.setOpenAtLogin)) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -71,21 +75,7 @@ struct GeneralPane: View {
             } header: {
                 Text("Startup")
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !model.loginError.isEmpty {
-                        Label(model.loginError, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color.red)
-                    }
-                    if model.needsApproval {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(GeneralPaneModel.approvalHint)
-                            Spacer()
-                            Button("Open System Settings") { model.openLoginItems() }
-                        }
-                    } else if !model.installed && model.loginError.isEmpty {
-                        Text(GeneralPaneModel.moveHint)
-                    }
-                }
+                if model.showsLoginFooter { loginFooter }
             }
             Section("Diagnostics") {
                 Toggle(isOn: Binding(get: { model.debugLogging }, set: model.setDebugLogging)) {
@@ -108,6 +98,25 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(ServerPresentations(model: servers))
         .onAppear { model.refreshDiagnostics() }
+    }
+
+    private var loginFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !model.loginError.isEmpty {
+                Label(model.loginError, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.red)
+            }
+            if model.needsApproval {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(GeneralPaneModel.approvalHint)
+                    Spacer()
+                    Button("Open System Settings") { model.openLoginItems() }
+                }
+            } else if !model.installed && model.loginError.isEmpty {
+                Text(GeneralPaneModel.moveHint)
+            }
+        }
     }
 }

@@ -25,12 +25,11 @@ private final class SettingsPaneWindow: NSWindow {
 
 final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDelegate, NSToolbarDelegate {
     enum Tab: String, CaseIterable {
-        case general, server, exceptions, geoIP
+        case general, geoIP, exceptions
 
         var title: String {
             switch self {
             case .general: return "General"
-            case .server: return "VPN Server"
             case .exceptions: return "Exceptions"
             case .geoIP: return "GeoIP"
             }
@@ -39,7 +38,6 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         var symbol: String {
             switch self {
             case .general: return "gearshape"
-            case .server: return "server.rack"
             case .exceptions: return "list.bullet.rectangle"
             case .geoIP: return "globe"
             }
@@ -54,6 +52,7 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
     let geoIPPane = GeoIPPaneModel()
     private var databaseWasDownloading = false
     private let tabs = NSTabView()
+    private var generalHost: NSView?
     let generalPane = GeneralPaneModel()
     private let loginItems: LoginItems
     private var loginError = ""
@@ -98,9 +97,8 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
 
         tabs.tabViewType = .noTabsNoBorder
         addTab(.general, generalView())
-        addTab(.server, serverView())
-        addTab(.exceptions, exceptions.hostingView)
         addTab(.geoIP, geoIPView())
+        addTab(.exceptions, exceptions.hostingView)
         geoIP.onChange = { [weak self] in
             guard let self else { return }
             if self.databaseWasDownloading && !self.geoIP.downloading {
@@ -138,6 +136,7 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         // An error belongs to the attempt the user saw; reopening Settings starts from the real state alone.
         if !window.isVisible { loginError = "" }
         if let tab { select(tab) }
+        if tab == .general { scrollGeneralToTop() }
         let selected = (tabs.selectedTabViewItem?.identifier as? String).flatMap(Tab.init(rawValue:))
         if selected == .exceptions { exceptions.refreshIfClean() }
         DebugLog.write("settings.open tab=\(selected?.rawValue ?? "unknown")")
@@ -262,9 +261,24 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
             DebugLog.write("settings.login-item.open-system-settings")
             self?.loginItems.openSystemSettings()
         }
-        let view = NSHostingView(rootView: GeneralPane(model: generalPane))
+        profilesPane.onActivate = { [weak self] in self?.activate($0) }
+        profilesPane.onRemove = { [weak self] in self?.remove($0) }
+        profilesPane.onCommit = { [weak self] in self?.commit($0) }
+        let view = NSHostingView(rootView: GeneralPane(model: generalPane, servers: profilesPane))
         view.sizingOptions = []
+        generalHost = view
         return view
+    }
+
+    /// The server list heads General, and every "set up a server" path in the app opens General, so the page
+    /// starts from its top even when the user left it scrolled down to Diagnostics.
+    private func scrollGeneralToTop() {
+        func scrollView(in view: NSView) -> NSScrollView? {
+            view as? NSScrollView ?? view.subviews.lazy.compactMap(scrollView(in:)).first
+        }
+        guard let scroll = generalHost.flatMap(scrollView(in:)), let document = scroll.documentView else { return }
+        let visible = scroll.contentView.bounds.height
+        document.scroll(NSPoint(x: 0, y: document.isFlipped ? 0 : max(0, document.bounds.height - visible)))
     }
 
     /// The login item can change in System Settings while the app runs, so read it again when the user comes back.
@@ -317,15 +331,6 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
             }
         }
         showLoginItem(status)
-    }
-
-    private func serverView() -> NSView {
-        profilesPane.onActivate = { [weak self] in self?.activate($0) }
-        profilesPane.onRemove = { [weak self] in self?.remove($0) }
-        profilesPane.onCommit = { [weak self] in self?.commit($0) }
-        let view = NSHostingView(rootView: ProfilesPane(model: profilesPane))
-        view.sizingOptions = []
-        return view
     }
 
     private func remove(_ original: ServerProfile) {
