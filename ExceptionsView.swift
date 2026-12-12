@@ -1,13 +1,23 @@
 import AppKit
 import SwiftUI
 
-/// What the Settings window and the app delegate hold for the Exceptions tab: the model, which owns all behavior,
-/// and the hosting view that renders it (`ExceptionsPane`). This type only forwards.
+/// What the Settings window and the app delegate hold for Exceptions: the model, which owns all behavior, the hosting
+/// view that renders it (`ExceptionsPane`) and the sheet window that shows that view over Settings. This type only
+/// forwards.
 final class ExceptionsView {
     static let allIPv4Destination = ExceptionsModel.allIPv4Destination
 
     let model: ExceptionsModel
     let hostingView: NSHostingView<ExceptionsPane>
+    /// Created on first use, so a test can also host `hostingView` in a window of its own.
+    private(set) lazy var sheet: ExceptionsSheetWindow = {
+        let sheet = ExceptionsSheetWindow(contentRect: NSRect(origin: .zero, size: ExceptionsPane.size),
+                                          styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        sheet.contentView = hostingView
+        sheet.onCancel = { [weak model] in model?.cancel() }
+        return sheet
+    }()
 
     var onApply: ((_ previous: String, _ next: String) -> Void)? {
         get { model.onApply }

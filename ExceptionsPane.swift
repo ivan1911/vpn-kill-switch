@@ -1,20 +1,40 @@
 import AppKit
 import SwiftUI
 
-/// The Exceptions tab: a grouped form around a list of editable destinations. `ExceptionsModel` owns every rule and
-/// message. The view renders it, and the row fields report edit events to it (see `RowField`).
+/// The Exceptions sheet: a grouped form around a list of editable destinations, with Cancel and Apply below it.
+/// `ExceptionsModel` owns every rule and message. The view renders it, and the row fields report edit events to it
+/// (see `RowField`). Escape is handled by the sheet window (`ExceptionsSheetWindow`), after the field editors.
 struct ExceptionsPane: View {
+    static let title = "Exceptions"
     static let hint = "These destinations bypass the VPN, even when disconnected. Localhost is always allowed."
+    static let size = NSSize(width: 540, height: 440)
     static let newEntryPlaceholder = "IPv4, CIDR or 192.168.*"
     static let rowHeight: CGFloat = 37
 
     @ObservedObject var model: ExceptionsModel
 
     var body: some View {
-        ScrollViewReader { proxy in
-            form.onChange(of: model.revealRequests) { _ in
-                withAnimation { proxy.scrollTo(Self.barID, anchor: .bottom) }
+        VStack(spacing: 0) {
+            Text(Self.title)
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.top, .horizontal], 20)
+            ScrollViewReader { proxy in
+                form.onChange(of: model.revealRequests) { _ in
+                    withAnimation { proxy.scrollTo(Self.barID, anchor: .bottom) }
+                }
             }
+            HStack {
+                if model.showsReload {
+                    Button(model.reloadTitle) { model.reload() }.disabled(!model.canReload)
+                }
+                Spacer()
+                Button("Cancel") { model.cancel() }.disabled(!model.canCancel)
+                Button("Apply") { model.apply() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canApply)
+            }
+            .padding(20)
         }
     }
 
@@ -40,24 +60,12 @@ struct ExceptionsPane: View {
                     Spacer()
                 }
                 .buttonStyle(.borderless)
-            } header: {
-                Text("Exceptions")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(Self.hint)
                     if !model.message.isEmpty {
                         Text(model.message).foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
                     }
-                    HStack {
-                        Spacer()
-                        if model.showsReload {
-                            Button(model.reloadTitle) { model.reload() }.disabled(!model.canReload)
-                        }
-                        Button("Apply") { model.apply() }
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!model.canApply)
-                    }
-                    .padding(.top, 8)
                 }
                 .id(Self.barID)
             }
@@ -79,7 +87,8 @@ struct ExceptionsPane: View {
             }
             HStack(spacing: 8) {
                 Text("New exception")
-                RowField(model: model, target: .newEntry, text: model.pendingInput, enabled: fieldsEnabled)
+                RowField(model: model, target: .newEntry, text: model.pendingInput, enabled: fieldsEnabled,
+                         revision: model.inputRevision)
             }
             .listRowInsets(insets)
         }
@@ -126,6 +135,8 @@ struct RowField: NSViewRepresentable {
     let target: Target
     let text: String
     let enabled: Bool
+    /// For the new-exception field: the model's `inputRevision`, so each write to the input reaches the field.
+    var revision = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -221,8 +232,17 @@ struct RowField: NSViewRepresentable {
                 }
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                guard let row else { return false }
-                model.cancelRowEdit(row)
+                // Escape belongs to the edit first: a row restores its text, the new-exception field clears.
+                // Only with nothing to undo does it reach the sheet, which cancels. The field editor would otherwise
+                // turn an unconsumed Escape into completion, so it is handed to the sheet here.
+                if let row {
+                    model.cancelRowEdit(row)
+                    return true
+                }
+                guard isNewEntry else { return false }
+                if model.clearInput() { return true }
+                guard let sheet = control.window as? ExceptionsSheetWindow else { return false }
+                sheet.cancelOperation(control)
                 return true
             case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
                 // A List has no key view loop, so Tab moves to the neighbouring row field itself. Leaving the field
@@ -443,5 +463,48 @@ struct ListClickRouter: NSViewRepresentable {
             guard row >= 0, let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) else { return nil }
             return RowEditing.fields(in: cell).first { $0.convert($0.bounds, to: nil).contains(point) }
         }
+    }
+}
+
+/// General's Exceptions section: what exceptions are and the button that opens the editor sheet. It lists no entries.
+/// After an apply closes the sheet, its outcome stays here until the sheet opens again.
+struct ExceptionsSection: View {
+    static let summary = "Destinations allowed outside the VPN, like a home printer."
+
+    @ObservedObject var model: ExceptionsModel
+    let edit: () -> Void
+
+    var body: some View {
+        Section {
+            HStack(alignment: .firstTextBaseline) {
+                Text(Self.summary)
+                Spacer()
+                Button("Edit Exceptions…", action: edit)
+            }
+        } header: {
+            Text("Exceptions")
+        } footer: {
+            if !model.message.isEmpty {
+                Text(model.message).foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
+            }
+        }
+    }
+}
+
+/// The window of the Exceptions sheet. Escape cancels the sheet unless a row or the new-exception field is being
+/// edited: then the field handles it first (see `RowField.Coordinator`) and hands it here only with nothing to undo.
+final class ExceptionsSheetWindow: NSWindow {
+    var onCancel: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+
+    /// The list does not pass Escape up the responder chain, so a plain Escape is taken before it reaches the list.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+           RowEditing.activeField(in: self) == nil {
+            cancelOperation(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }

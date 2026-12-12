@@ -25,12 +25,11 @@ private final class SettingsPaneWindow: NSWindow {
 
 final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDelegate, NSToolbarDelegate {
     enum Tab: String, CaseIterable {
-        case general, geoIP, exceptions
+        case general, geoIP
 
         var title: String {
             switch self {
             case .general: return "General"
-            case .exceptions: return "Exceptions"
             case .geoIP: return "GeoIP"
             }
         }
@@ -38,7 +37,6 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         var symbol: String {
             switch self {
             case .general: return "gearshape"
-            case .exceptions: return "list.bullet.rectangle"
             case .geoIP: return "globe"
             }
         }
@@ -98,7 +96,7 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         tabs.tabViewType = .noTabsNoBorder
         addTab(.general, generalView())
         addTab(.geoIP, geoIPView())
-        addTab(.exceptions, exceptions.hostingView)
+        exceptions.model.onClose = { [weak self] in self?.closeExceptions() }
         geoIP.onChange = { [weak self] in
             guard let self else { return }
             if self.databaseWasDownloading && !self.geoIP.downloading {
@@ -138,7 +136,6 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         if let tab { select(tab) }
         if tab == .general { scrollGeneralToTop() }
         let selected = (tabs.selectedTabViewItem?.identifier as? String).flatMap(Tab.init(rawValue:))
-        if selected == .exceptions { exceptions.refreshIfClean() }
         DebugLog.write("settings.open tab=\(selected?.rawValue ?? "unknown")")
         generalPane.refreshDiagnostics()
         refreshLoginItem()
@@ -146,6 +143,28 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         Presentation.activateApp()
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Opens General with the Exceptions sheet over it. Every path that leads to exceptions comes here.
+    func presentExceptions() {
+        present(tab: .general)
+        guard let window else { return }
+        let sheet = exceptions.sheet
+        if window.attachedSheet === sheet { return }
+        // Another sheet (a server being edited) stays; its own buttons close it first.
+        guard window.attachedSheet == nil else {
+            DebugLog.write("settings.exceptions.skipped reason=other-sheet")
+            return
+        }
+        exceptions.refreshIfClean()
+        DebugLog.write("settings.exceptions.open")
+        window.beginSheet(sheet)
+    }
+
+    private func closeExceptions() {
+        guard let window, window.attachedSheet === exceptions.sheet else { return }
+        DebugLog.write("settings.exceptions.close")
+        window.endSheet(exceptions.sheet)
     }
 
     private func select(_ tab: Tab) {
@@ -184,7 +203,6 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         window?.toolbar?.selectedItemIdentifier = tab.toolbarIdentifier
         if tab == .geoIP { geoIPPane.focusURLField() }
         guard window?.isVisible == true else { return }
-        if tab == .exceptions { exceptions.refreshIfClean() }
         DebugLog.write("settings.tab selected=\(tab.rawValue)")
     }
 
@@ -264,7 +282,9 @@ final class SettingsWindow: NSWindowController, NSTabViewDelegate, NSWindowDeleg
         profilesPane.onActivate = { [weak self] in self?.activate($0) }
         profilesPane.onRemove = { [weak self] in self?.remove($0) }
         profilesPane.onCommit = { [weak self] in self?.commit($0) }
-        let view = NSHostingView(rootView: GeneralPane(model: generalPane, servers: profilesPane))
+        generalPane.onEditExceptions = { [weak self] in self?.presentExceptions() }
+        let view = NSHostingView(rootView: GeneralPane(model: generalPane, servers: profilesPane,
+                                                       exceptions: exceptions.model))
         view.sizingOptions = []
         generalHost = view
         return view

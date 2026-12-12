@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// State of the General pane beyond its server list, which `ProfilesPaneModel` owns. `SettingsWindow` reads the
-/// login item and fills in the Open at Login part; the Diagnostics part reads the debug journal directly.
+/// State of the General pane beyond the servers and Exceptions, which `ProfilesPaneModel` and `ExceptionsModel` own.
+/// `SettingsWindow` reads the login item and fills in the Open at Login part; the Diagnostics part reads the debug
+/// journal directly.
 final class GeneralPaneModel: ObservableObject {
     static let approvalHint = "Allow VPN Kill Switch in System Settings → General → Login Items."
     static let moveHint = "Move VPN Kill Switch to the Applications folder to open it at login."
@@ -15,6 +16,7 @@ final class GeneralPaneModel: ObservableObject {
     @Published private(set) var logExists = false
     var onSetOpenAtLogin: ((Bool) -> Void)?
     var onOpenLoginItems: (() -> Void)?
+    var onEditExceptions: (() -> Void)?
 
     /// The switch is on while the app is registered, including while it waits for approval.
     var opensAtLogin: Bool { loginStatus == .enabled || loginStatus == .requiresApproval }
@@ -37,6 +39,8 @@ final class GeneralPaneModel: ObservableObject {
 
     func openLoginItems() { onOpenLoginItems?() }
 
+    func editExceptions() { onEditExceptions?() }
+
     func refreshDiagnostics() {
         debugLogging = DebugLog.isEnabled
         logExists = FileManager.default.fileExists(atPath: DebugLog.fileURL.path)
@@ -57,10 +61,12 @@ final class GeneralPaneModel: ObservableObject {
 struct GeneralPane: View {
     @ObservedObject var model: GeneralPaneModel
     let servers: ProfilesPaneModel
+    let exceptions: ExceptionsModel
 
     var body: some View {
         Form {
             ServerSection(model: servers)
+            ExceptionsSection(model: exceptions, edit: model.editExceptions)
             Section {
                 Toggle(isOn: Binding(get: { model.opensAtLogin }, set: model.setOpenAtLogin)) {
                     VStack(alignment: .leading, spacing: 2) {
