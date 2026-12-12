@@ -2,7 +2,7 @@
 
 The menu bar shows whether the Mac blocks internet traffic outside the selected VPN client and which tunnel is allowed. A system service manages the macOS packet filter (`pf`) and keeps protection active when you quit the app. The service runs independently of the Homebrew `killswitch` utility.
 
-[User guide](../README.md) · [HTML guide](../index.html)
+[User guide](../README.md)
 
 ## Get started
 
