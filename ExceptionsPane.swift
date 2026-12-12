@@ -397,9 +397,10 @@ struct ListClickRouter: NSViewRepresentable {
         private func focusRow(_ row: Int, attempts: Int) {
             guard let table, row < table.numberOfRows else { return }
             table.scrollToVisible(table.rect(ofRow: row))
-            // A row that was scrolled away may not have its field yet: SwiftUI fills a new cell a moment later.
+            // A row that was scrolled away may not have its field yet: SwiftUI fills a new cell a moment later. A reused
+            // cell can also still hold another row's field until SwiftUI updates it, so the field must belong to `row`.
             guard let field = table.view(atColumn: 0, row: row, makeIfNecessary: true).flatMap({ RowEditing.fields(in: $0).first }),
-                  field.window != nil else {
+                  field.window != nil, (field.delegate as? RowField.Coordinator)?.row == row else {
                 if attempts > 0 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.focusRow(row, attempts: attempts - 1) }
                 }
