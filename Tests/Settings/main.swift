@@ -216,8 +216,11 @@ final class Pane {
     func sync(line: UInt = #line) {
         waitUntil(line: line) {
             let rows = rowFields
+            // Each field must also belong to its model row: after a reload SwiftUI may still show a cell whose field
+            // reports edits for a row identity the model no longer has.
             return rows.count == model.rows.count && fields.count == model.rows.count + 1
                 && zip(rows, model.rows).allSatisfy { $0.currentEditor() != nil || $0.stringValue == $1 }
+                && rows.enumerated().allSatisfy { ($0.element.delegate as? RowField.Coordinator)?.row == $0.offset }
                 && (newField.currentEditor() != nil || newField.stringValue == model.pendingInput)
         }
     }
@@ -986,6 +989,11 @@ wireView.refreshIfClean()
 settle(wireView)
 wireReset()
 
+// Reading an unchanged list keeps every row's identity, so the list does not rebuild its cells.
+let idsBeforeReload = wm.rowIDs
+wm.reload()
+settle(wireView)
+precondition(wm.rowIDs == idsBeforeReload, "A reload of the same list keeps the row identities.")
 // Who changed the rows last, with the call stack, to find what undoes an edit on a CI runner.
 var rowTrace: [String] = []
 var lastTracedRows = wm.rows
