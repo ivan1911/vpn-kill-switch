@@ -89,7 +89,8 @@ case "$2" in
   *) exit 1 ;;
 esac
 """)
-    stub("sleep", 'exit 0')
+    # Fixture hook: something happens while a script waits.
+    stub("sleep", 'echo "$1" >> "$KS_TEST/sleeps"; if [ -e "$KS_TEST/on-sleep" ]; then . "$KS_TEST/on-sleep"; fi')
     stub("launchctl", '''
 case "$1" in
     print) test -f "$KS_TEST/loaded" ;;
@@ -147,6 +148,7 @@ case "$1" in
             if [ -e "$KS_TEST/fail-final-tick" ]; then exit 1; fi
             if [ -e "$KS_TEST/disable-on-final-tick" ]; then rm -f "$runtime/enabled"; fi
         fi
+        if [ "$rules" = "$runtime/base" ] && [ -e "$KS_TEST/on-base-read" ]; then . "$KS_TEST/on-base-read"; fi
         if [ -f "$rules" ]; then cat "$rules"; fi ;;
     -s|-si) if [ -f "$runtime/enabled" ]; then echo 'Status: Enabled'; else echo 'Status: Disabled'; fi ;;
     -E) touch "$runtime/enabled"; echo 'Token : 123'; echo acquired >> "$runtime/references" ;;
@@ -578,6 +580,49 @@ esac
     (root / "happ-interface").write_text("utun8")
     run(guard)
     assert "Happ Plus: Connected (utun8)" in run(checker).stdout
+    # The guard holds the lock for a moment every five seconds. A check that meets
+    # it waits and reads everything again instead of reporting an unknown status.
+    lock = root / "etc/.local.shadowrocket-guard.lock"
+    sleeps = root / "sleeps"
+    settled = porcelain()
+    assert settled[0] == 0 and settled[1]["protection"] == "on"
+    def during(hook, script):
+        sleeps.unlink(missing_ok=True)
+        (root / hook).write_text(script)
+    def waits():
+        return len(sleeps.read_text().splitlines()) if sleeps.exists() else 0
+    release = 'if [ "$(wc -l < "$KS_TEST/sleeps")" -ge 3 ]; then rm -f "$KS_TEST/etc/.local.shadowrocket-guard.lock"%s; fi\n'
+    lock.touch()
+    during("on-sleep", release % "")
+    assert porcelain() == settled and waits() == 3
+    # PF can look disabled while a transaction runs. Only the state after it counts.
+    lock.touch()
+    (runtime / "enabled").rename(runtime / "enabled-later")
+    during("on-sleep", release % '; mv "$KS_TEST/runtime/enabled-later" "$KS_TEST/runtime/enabled"')
+    assert porcelain() == settled and waits() == 3
+    # The transaction starts in the middle of the reads and replaces the rules.
+    for form in (("--porcelain",), ()):
+        calm = run(checker, args=form).stdout
+        (runtime / "base").rename(runtime / "base-later")
+        (runtime / "base").write_text("block drop quick all\n")
+        during("on-sleep", release % '; mv -f "$KS_TEST/runtime/base-later" "$KS_TEST/runtime/base"')
+        during("on-base-read", 'touch "$KS_TEST/etc/.local.shadowrocket-guard.lock"; rm -f "$KS_TEST/on-base-read"\n')
+        assert run(checker, args=form).stdout == calm and waits() == 3
+    # A lock that stays is still reported as unknown, once and after a bounded wait.
+    lock.touch()
+    during("on-sleep", "")
+    stuck = run(checker, success=False, args=("--porcelain",))
+    assert stuck.returncode == 2 and stuck.stdout == "protection=unknown\n"
+    assert stuck.stderr.count("Protection status unknown.") == 1 and 0 < waits() <= 30
+    lock.unlink()
+    # Rules that differ without a transaction are a real finding: no waiting.
+    saved_base = (runtime / "base").read_text()
+    (runtime / "base").write_text("pass quick all\n" + saved_base)
+    during("on-sleep", "")
+    assert porcelain(success=False) == (2, {"protection": "unknown"}) and waits() == 0
+    (runtime / "base").write_text(saved_base)
+    (root / "on-sleep").unlink()
+    assert porcelain() == settled
     (root / "ambiguous-happ").touch()
     run(guard)
     assert not (runtime / "tunnel").read_text()
