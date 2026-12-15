@@ -8,16 +8,22 @@ enum Admin {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    // The command sets up the session, leaves the checking loop in the background
+    // and prints its PID. `do shell script` polls WindowServer for as long as it
+    // waits, at about 5% CPU, so osascript must not wait for the loop.
     static func monitor(snapshot: URL, pid: Int32, lease: URL) -> String {
-        let loop = """
+        let script = """
         export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
         set -u
+        # zsh lowers the priority of background jobs by default.
+        unsetopt bg_nice
         zmodload zsh/zselect || exit 1
         umask 077
         directory=\(quote(snapshot.deletingLastPathComponent().path))
         /bin/mkdir -m 755 "$directory" || exit 1
         target="$directory/status"
-        trap 'rm -f "$target" "$target.next" "$directory/check" "$directory/wake"; rmdir "$directory"' EXIT
+        cleanup() { rm -f "$target" "$target.next" "$directory/check" "$directory/wake"; rmdir "$directory"; }
+        trap cleanup EXIT
         /usr/bin/mkfifo -m 600 "$directory/wake" || exit 1
         exec 3<> "$directory/wake" || exit 1
         /usr/sbin/chown \(getuid()) "$directory/wake" || exit 1
@@ -25,46 +31,74 @@ enum Admin {
         remaining=0
         parent=\(pid)
         started=$(ps -p "$parent" -o lstart=) || exit 1
-        while [ -d \(quote(lease.path)) ] && [ "$(ps -p "$parent" -o lstart= 2>/dev/null)" = "$started" ]; do
-            sampled=$(date +%s) || exit 1
-            /bin/sh -c \(quote(Commands.check)) _ --porcelain > "$directory/check" 2>&1
-            result=$?
-            delay=30
-            if [ "$remaining" -gt 0 ]; then
-                # The service can take a tick to update the tunnel rule. Verify the
-                # checker also observed the new session before reporting agreement.
-                client=${event#*:}
-                client=${client%:*}
-                if [ "$result" = 0 ] && ! awk -v client="$client" -v state="${event##*:}" '
-                    $0 == "client-name=" client { named=1 }
-                    $0 == "vpn=" state { found=1 }
-                    END { exit !(named && (state == "Refresh" || found)) }
-                ' "$directory/check"; then
-                    result=2
+        (
+            trap cleanup EXIT
+            while [ -d \(quote(lease.path)) ] && [ "$(ps -p "$parent" -o lstart= 2>/dev/null)" = "$started" ]; do
+                sampled=$(date +%s) || exit 1
+                /bin/sh -c \(quote(Commands.check)) _ --porcelain > "$directory/check" 2>&1
+                result=$?
+                delay=30
+                if [ "$remaining" -gt 0 ]; then
+                    # The service can take a tick to update the tunnel rule. Verify the
+                    # checker also observed the new session before reporting agreement.
+                    client=${event#*:}
+                    client=${client%:*}
+                    if [ "$result" = 0 ] && ! awk -v client="$client" -v state="${event##*:}" '
+                        $0 == "client-name=" client { named=1 }
+                        $0 == "vpn=" state { found=1 }
+                        END { exit !(named && (state == "Refresh" || found)) }
+                    ' "$directory/check"; then
+                        result=2
+                    fi
+                    if [ "$result" = 2 ]; then
+                        remaining=$((remaining - 1))
+                        delay=3
+                    else
+                        remaining=0
+                    fi
                 fi
-                if [ "$result" = 2 ]; then
-                    remaining=$((remaining - 1))
-                    delay=3
-                else
-                    remaining=0
+                { printf '%s\\n' "$result"; cat "$directory/check"; printf '\\nvpn-event=%s' "$event"; printf '\\nsample-start=%s\\n' "$sampled"; } > "$target.next" || exit 1
+                chmod 644 "$target.next" && mv -f "$target.next" "$target" || exit 1
+                # Wait on the FIFO with a kernel timeout. A signal-based read timeout
+                # can hang when the authorization helper passes on a blocked SIGALRM.
+                if zselect -t "$((delay * 100))" -r 3 && IFS= read -r request <&3; then
+                    case "$request" in
+                        *:*:*)
+                            case "${request##*:}" in
+                                Connected|Disconnected|Refresh) event=$request; remaining=3 ;;
+                            esac
+                            ;;
+                    esac
                 fi
-            fi
-            { printf '%s\\n' "$result"; cat "$directory/check"; printf '\\nvpn-event=%s' "$event"; printf '\\nsample-start=%s\\n' "$sampled"; } > "$target.next" || exit 1
-            chmod 644 "$target.next" && mv -f "$target.next" "$target" || exit 1
-            # Wait on the FIFO with a kernel timeout. A signal-based read timeout
-            # can hang when the authorization helper passes on a blocked SIGALRM.
-            if zselect -t "$((delay * 100))" -r 3 && IFS= read -r request <&3; then
-                case "$request" in
-                    *:*:*)
-                        case "${request##*:}" in
-                            Connected|Disconnected|Refresh) event=$request; remaining=3 ;;
-                        esac
-                        ;;
-                esac
-            fi
-        done
+            done
+        ) </dev/null >/dev/null 2>&1 &
+        trap - EXIT
+        print -r -- "$!"
         """
-        return "exec /bin/zsh -fc " + quote(loop)
+        // The authorization helper (authtrampoline) is a launchd job that macOS ends when
+        // idle, and launchd then signals its whole process group. `set -m` starts the
+        // monitor in a group of its own; zsh cannot do that without a terminal.
+        let launcher = #"set -m; /bin/zsh -fc "$1" & set +m; wait "$!""#
+        return "exec /bin/sh -c " + quote(launcher) + " _ " + quote(script)
+    }
+
+    // Takes the launcher's result and completes once the monitor is gone. The exit
+    // code of another user's process is unavailable, but the lease tells the cases
+    // apart: the monitor stops normally only after its lease is removed.
+    static func watchMonitor(_ launch: Result, lease: URL, completion: @escaping (Result) -> Void) {
+        guard launch.ok else { return completion(launch) }
+        guard let pid = pid_t(launch.message), pid > 1 else {
+            return completion(Result(ok: false, cancelled: false,
+                                     message: "Could not read the process ID of the background check.\n" + launch.message))
+        }
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        source.setEventHandler {
+            source.cancel() // also releases the source, which this handler keeps alive
+            let expected = !FileManager.default.fileExists(atPath: lease.path)
+            completion(Result(ok: expected, cancelled: false,
+                              message: expected ? "" : "The background check (process \(pid)) ended unexpectedly."))
+        }
+        source.resume()
     }
 
     // Only send a wake-up to this monitor's FIFO. O_RDWR prevents SIGPIPE if
