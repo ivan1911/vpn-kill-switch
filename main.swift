@@ -387,7 +387,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         samplingStarted = Date()
         refresh()
         let command = Admin.monitor(snapshot: url, pid: ProcessInfo.processInfo.processIdentifier, lease: lease)
-        Admin.run(command: command, prompt: "Read firewall status while VPN Kill Switch is open.") { [weak self] result in
+        let finished: (Admin.Result) -> Void = { [weak self] result in
             guard let self else { return }
             guard self.snapshot == url else {
                 DebugLog.write("monitor.finished result=replaced")
@@ -406,6 +406,10 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self, self.snapshot == nil else { return }
                 self.startMonitoring(source: "retry")
             }
+        }
+        Admin.run(command: command, prompt: "Read firewall status while VPN Kill Switch is open.") { result in
+            if result.ok { DebugLog.write("monitor.detached") }
+            Admin.watchMonitor(result, lease: lease, completion: finished)
         }
     }
 

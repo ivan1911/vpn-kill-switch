@@ -54,7 +54,7 @@ Run these blocks from the project root. For shell changes, regenerate the standa
 )
 ```
 
-Each Swift suite has a separate `main.swift`. Compile it with its production dependencies. The Settings suite opens a test window and uses isolated preferences. The GuardConfirmation suite drives native modal alerts with keyboard and button input. The VPNEvents harness runs the real monitor loop against a fixture checker.
+Each Swift suite has a separate `main.swift`. Compile it with its production dependencies. The Settings suite opens a test window and uses isolated preferences. The GuardConfirmation suite drives native modal alerts with keyboard and button input. The VPNEvents harness runs the real monitor loop against a fixture checker. It also checks that the launcher exits while the monitor keeps running: `do shell script` uses about 5% CPU for as long as it waits, so never make `osascript` wait for a long-running command. The monitor also has to leave the launcher's process group. macOS ends the idle `authtrampoline` helper a few minutes after authorization, and launchd then sends SIGTERM to that group. After changing the launch, keep an authorized build running until `authtrampoline` exits and check that the status still updates.
 
 Set `VPN_TESTS_HIDDEN=1` for agent runs and whenever you work in other apps. The GUI suites (Settings, GuardConfirmation, MenuFeedback) then show no window, sheet, alert or menu-bar item and never activate the app, so they take no keyboard focus; screenshots render the same. Without it they open visible windows as before. `Tests/HiddenGUI.swift` holds the shared switch and the checks that nothing became visible.
 
